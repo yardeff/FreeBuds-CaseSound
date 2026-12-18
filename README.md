@@ -1,29 +1,31 @@
 # FreeBuds CaseSound
 
-Customize the charging case opening sound on supported **HUAWEI FreeBuds** earbuds directly from your PC.
+Desktop utility for setting custom charging case opening sounds on supported **HUAWEI FreeBuds** earbuds.
 
-Built in Rust as a single lightweight binary — **no external `ffmpeg` or runtime dependencies required**.
+Built as a standalone native application — no external dependencies or `ffmpeg` installation required.
+
+## Supported Devices
+
+| Model | Status |
+| :--- | :--- |
+| **HUAWEI FreeBuds Pro 5** | Supported |
 
 ## Features
-- **Any audio format**: drop in `.mp3`, `.wav`, `.ogg`, `.flac`, or `.m4a`/`.aac`.
-- **Interactive waveform trimmer**: drag the range handles to select up to **6 seconds** and preview the result before uploading.
-- **Tuned for the case speaker**: automatic `16 kHz` mono conversion with high-pass filtering, presence boost, and a non-clipping limiter so the tiny case speaker plays loud and clear.
-- **Live in-case check**: verifies in real time that both earbuds are sitting inside the open case before uploading.
-- **Cross-platform**: native Bluetooth SPP on **Windows** (`Winsock AF_BTH`) and **Linux / Arch** (`BlueZ RFCOMM`).
 
-## Usage
-1. Download the latest build for **Windows** or **Linux** from [Releases](../../releases).
-2. Drop an audio file, trim up to 6 seconds, and click **Next**.
-3. Pair/connect your FreeBuds via Bluetooth, make sure both earbuds are inside the open case, and click **Flash**.
+- Supports common audio formats (`.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`).
+- Interactive waveform trimmer to select up to 6 seconds with instant audio preview.
+- Automatic audio optimization for the case speaker.
+- Real-time check to verify both earbuds are seated in the open case before uploading.
+- Native builds for **Windows x64** and **Windows ARM64 (AArch64)**.
 
-*(You can also explore the UI without hardware using the **DEMO** toggle in the top bar or `--demo`.)*
+## Download
 
-## Build from source
+Standalone executables for **Windows (x64)** and **Windows (ARM64 / AArch64)** are available on the [Releases](../../releases) page.
+
+## Building from Source
+
+Requires the [Rust toolchain](https://rustup.rs/).
+
 ```bash
 cargo build --release
-```
-
-### Linux (Arch) build dependencies
-```bash
-sudo pacman -S --needed base-devel alsa-lib gtk3 libxkbcommon wayland pkgconf
 ```
