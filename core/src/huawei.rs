@@ -1,9 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::bt::SppStream;
+use crate::SppTransport;
 
 const CMD_BATTERY_READ: [u8; 2] = [0x01, 0x08];
 const CMD_BATTERY_NOTIFY: [u8; 2] = [0x01, 0x27];
@@ -84,7 +85,7 @@ impl SppPackage {
                 return None;
             }
             let len_field = u16::from_be_bytes([buf[1], buf[2]]) as usize;
-            let total_len = 3 + len_field + 2; // 5A + len(2) + (00 + body) + crc(2)
+            let total_len = 3 + len_field + 2;
             if len_field < 3 {
                 buf.drain(..1);
                 continue;
@@ -122,23 +123,21 @@ impl SppPackage {
     }
 }
 
-struct HuaweiConn {
-    stream: SppStream,
+pub struct HuaweiSession<'a> {
+    transport: &'a mut dyn SppTransport,
     rx_buf: Vec<u8>,
 }
 
-impl HuaweiConn {
-    fn connect(mac: &str) -> Result<Self, String> {
-        // Huawei earbuds typically expose SPP on RFCOMM channel 1
-        let stream = SppStream::connect(mac, 1, Duration::from_secs(5))?;
-        Ok(Self {
-            stream,
+impl<'a> HuaweiSession<'a> {
+    pub fn new(transport: &'a mut dyn SppTransport) -> Self {
+        Self {
+            transport,
             rx_buf: Vec::with_capacity(4096),
-        })
+        }
     }
 
     fn send_raw(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.stream.write_all(bytes)
+        self.transport.write_all(bytes)
     }
 
     fn recv_until<F>(&mut self, timeout: Duration, mut pred: F) -> Result<SppPackage, String>
@@ -156,7 +155,7 @@ impl HuaweiConn {
             if start.elapsed() >= timeout {
                 return Err("Timed out waiting for response from earbuds".to_string());
             }
-            let n = self.stream.read(&mut tmp)?;
+            let n = self.transport.read(&mut tmp)?;
             if n == 0 {
                 return Err("Bluetooth connection closed by device".to_string());
             }
@@ -228,13 +227,11 @@ pub struct EarbudsCaseStatus {
     pub right_pct: u8,
 }
 
-fn parse_battery_pkg(pkg: &SppPackage) -> Option<EarbudsCaseStatus> {
+pub fn parse_battery_pkg(pkg: &SppPackage) -> Option<EarbudsCaseStatus> {
     let levels = pkg.find_param(2)?;
     if levels.len() < 2 {
         return None;
     }
-    // param 5 on newer models (Pro 5, etc.) holds [left_in_case, right_in_case]
-    // even at 100% battery when charging (param 3) is 0.
     let (left_in, right_in) = if let Some(in_box) = pkg.find_param(5) {
         if in_box.len() >= 2 {
             (in_box[0] == 1, in_box[1] == 1)
@@ -259,30 +256,31 @@ fn parse_battery_pkg(pkg: &SppPackage) -> Option<EarbudsCaseStatus> {
     })
 }
 
+pub fn read_earbuds_in_case(transport: &mut dyn SppTransport) -> Result<EarbudsCaseStatus, String> {
+    let mut sess = HuaweiSession::new(transport);
+    let req = SppPackage::new(
+        CMD_BATTERY_READ,
+        vec![(1, vec![]), (2, vec![]), (3, vec![]), (5, vec![])],
+    );
+    let resp = sess.request(&req, CMD_BATTERY_READ, Duration::from_secs(2))?;
+    parse_battery_pkg(&resp).ok_or_else(|| "Unexpected battery response".to_string())
+}
+
 pub fn monitor_earbuds_in_case<F>(
-    mac: &str,
-    stop: &std::sync::atomic::AtomicBool,
+    transport: &mut dyn SppTransport,
+    stop: &AtomicBool,
     mut on_status: F,
 ) where
     F: FnMut(Result<EarbudsCaseStatus, String>),
 {
-    use std::sync::atomic::Ordering;
-
-    let mut conn = match HuaweiConn::connect(mac) {
-        Ok(c) => c,
-        Err(e) => {
-            on_status(Err(e));
-            return;
-        }
-    };
-
+    let mut sess = HuaweiSession::new(transport);
     let req = SppPackage::new(
         CMD_BATTERY_READ,
         vec![(1, vec![]), (2, vec![]), (3, vec![]), (5, vec![])],
     );
 
     while !stop.load(Ordering::Relaxed) {
-        match conn.request(&req, CMD_BATTERY_READ, Duration::from_secs(2)) {
+        match sess.request(&req, CMD_BATTERY_READ, Duration::from_secs(2)) {
             Ok(resp) => {
                 if let Some(st) = parse_battery_pkg(&resp) {
                     on_status(Ok(st));
@@ -293,13 +291,11 @@ pub fn monitor_earbuds_in_case<F>(
                 return;
             }
         }
-        // Sleep in small increments so stop_flag reacts fast
         for _ in 0..6 {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            // Drain any async battery notifications too
-            while let Some(pkg) = SppPackage::pop_from_buffer(&mut conn.rx_buf) {
+            while let Some(pkg) = SppPackage::pop_from_buffer(&mut sess.rx_buf) {
                 if pkg.command_id == CMD_BATTERY_NOTIFY || pkg.command_id == CMD_BATTERY_READ {
                     if let Some(st) = parse_battery_pkg(&pkg) {
                         on_status(Ok(st));
@@ -311,43 +307,8 @@ pub fn monitor_earbuds_in_case<F>(
     }
 }
 
-#[allow(dead_code)]
-pub fn read_case_state(mac: &str) -> Result<(bool, u8), String> {
-    let mut conn = HuaweiConn::connect(mac)?;
-    let req = SppPackage::new(CMD_FEATURE_SWITCH, vec![(1, vec![BOX_TONE_FEATURE_ID])]);
-    let resp = conn.request(&req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
-    let cur = resp
-        .find_param(2)
-        .ok_or_else(|| "Device did not return case sound state (not supported?)".to_string())?;
-    if cur.len() < 3 {
-        return Err("Unexpected case sound payload length".to_string());
-    }
-    Ok((cur[1] != 0, cur[2]))
-}
-
-#[allow(dead_code)]
-pub fn write_case_state(mac: &str, enabled: bool, volume: u8) -> Result<(), String> {
-    let mut conn = HuaweiConn::connect(mac)?;
-    let req_read = SppPackage::new(CMD_FEATURE_SWITCH, vec![(1, vec![BOX_TONE_FEATURE_ID])]);
-    let resp_read = conn.request(&req_read, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
-    let cur = resp_read
-        .find_param(2)
-        .ok_or_else(|| "Case sound feature is not supported on this device".to_string())?;
-    if cur.len() < 12 {
-        return Err("Unexpected case sound payload".to_string());
-    }
-    let mut dev_id = [0u8; 6];
-    dev_id.copy_from_slice(&cur[3..9]);
-    let tone_id = u16::from_be_bytes([cur[9], cur[10]]);
-    let select = cur[11];
-
-    let req = build_box_state_pkg(enabled, volume, tone_id, dev_id, select);
-    conn.request(&req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
-    Ok(())
-}
-
 pub fn flash_case_sound<F>(
-    mac: &str,
+    transport: &mut dyn SppTransport,
     pcm: &[u8],
     tone_name: &str,
     volume: u8,
@@ -356,11 +317,10 @@ pub fn flash_case_sound<F>(
 where
     F: FnMut(u8, &str),
 {
-    on_progress(0, "Connecting via Bluetooth SPP...");
-    let mut conn = HuaweiConn::connect(mac)?;
+    let mut sess = HuaweiSession::new(transport);
 
     let state_req = SppPackage::new(CMD_FEATURE_SWITCH, vec![(1, vec![BOX_TONE_FEATURE_ID])]);
-    let state_resp = conn.request(&state_req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
+    let state_resp = sess.request(&state_req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
     if state_resp.find_param(2).is_none() {
         return Err("Charging case sound is not supported on this device".to_string());
     }
@@ -380,7 +340,7 @@ where
             (10, vec![0x00]),
         ],
     );
-    let start_resp = conn.request(&start_req, CMD_OTA_START, Duration::from_secs(15))?;
+    let start_resp = sess.request(&start_req, CMD_OTA_START, Duration::from_secs(15))?;
     let res_code = start_resp
         .find_param(127)
         .map(|b| {
@@ -400,10 +360,10 @@ where
         .unwrap_or_else(|| vec![0, 0, 0, 0]);
 
     let pre_state = build_box_state_pkg(true, volume, 0, dev_id, 0);
-    conn.request(&pre_state, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
+    sess.request(&pre_state, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
 
     let package = build_prompt_tone_package(pcm, &mcu_type, tone_name);
-    let prep_resp = conn.request(
+    let prep_resp = sess.request(
         &SppPackage::new(CMD_OTA_PREPARE, vec![]),
         CMD_OTA_PREPARE,
         Duration::from_secs(10),
@@ -419,13 +379,13 @@ where
         .unwrap_or(969);
     let pkt_size = raw_pkt_size.saturating_sub(9).max(64);
 
-    let first_offset = conn.request(
+    let first_offset = sess.request(
         &SppPackage::new(CMD_OTA_READY, vec![(1, vec![1])]),
         CMD_OTA_OFFSET,
         Duration::from_secs(10),
     )?;
 
-    let send_blocks = |conn: &mut HuaweiConn, off_pkg: &SppPackage| -> Result<(), String> {
+    let send_blocks = |sess: &mut HuaweiSession<'_>, off_pkg: &SppPackage| -> Result<(), String> {
         let off_loc = off_pkg
             .find_param(1)
             .ok_or_else(|| "Missing OTA offset".to_string())?;
@@ -452,23 +412,23 @@ where
             raw_payload.extend_from_slice(off_loc);
             raw_payload.push(idx as u8);
             raw_payload.extend_from_slice(&package[off..end]);
-            conn.send_raw(&SppPackage::build_raw(CMD_OTA_DATA, &raw_payload))?;
+            sess.send_raw(&SppPackage::build_raw(CMD_OTA_DATA, &raw_payload))?;
             thread::sleep(Duration::from_millis(15));
         }
         Ok(())
     };
 
-    send_blocks(&mut conn, &first_offset)?;
+    send_blocks(&mut sess, &first_offset)?;
 
     loop {
-        let ev = conn.recv_until(Duration::from_secs(20), |p| {
+        let ev = sess.recv_until(Duration::from_secs(20), |p| {
             p.command_id == CMD_OTA_OFFSET
                 || p.command_id == CMD_OTA_PROGRESS
                 || p.command_id == CMD_OTA_ERROR
         })?;
 
         if ev.command_id == CMD_OTA_OFFSET {
-            send_blocks(&mut conn, &ev)?;
+            send_blocks(&mut sess, &ev)?;
         } else if ev.command_id == CMD_OTA_PROGRESS {
             let valid = ev
                 .find_param(1)
@@ -513,7 +473,7 @@ where
 
     thread::sleep(Duration::from_millis(500));
     let final_state = build_box_state_pkg(true, volume, 99, dev_id, 1);
-    conn.request(&final_state, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
+    sess.request(&final_state, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
     on_progress(100, "Done! Close and open the case to test.");
     Ok(())
 }

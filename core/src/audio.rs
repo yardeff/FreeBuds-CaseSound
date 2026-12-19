@@ -1,16 +1,13 @@
 use std::f32::consts::PI;
 use std::fs::File;
+use std::io::Cursor;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::thread;
 
-use rodio::buffer::SamplesBuffer;
-use rodio::{OutputStream, Sink};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
@@ -35,12 +32,23 @@ impl LoadedAudio {
 
 pub fn decode_file(path: &Path) -> Result<LoadedAudio, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    decode_source(Box::new(file), hint)
+}
+
+pub fn decode_bytes(bytes: Vec<u8>, ext: Option<&str>) -> Result<LoadedAudio, String> {
+    let mut hint = Hint::new();
+    if let Some(e) = ext {
+        hint.with_extension(e);
+    }
+    decode_source(Box::new(Cursor::new(bytes)), hint)
+}
+
+fn decode_source(source: Box<dyn MediaSource>, hint: Hint) -> Result<LoadedAudio, String> {
+    let mss = MediaSourceStream::new(source, Default::default());
 
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
@@ -207,7 +215,6 @@ pub fn process_clip(
             *s = eq.process(hp.process(*s));
         }
 
-        // Compressor + limiter tuned for tiny case speaker
         let threshold = 10.0_f32.powf(-14.0 / 20.0);
         let ratio = 3.0_f32;
         let attack = (-1.0 / (0.005 * TARGET_SAMPLE_RATE as f32)).exp();
@@ -228,8 +235,7 @@ pub fn process_clip(
             } else {
                 1.0
             };
-            let out = (*s * gain * makeup).clamp(-0.95, 0.95);
-            *s = out;
+            *s = (*s * gain * makeup).clamp(-0.95, 0.95);
         }
     } else if extra_gain_db.abs() > 0.01 {
         let g = 10.0_f32.powf(extra_gain_db / 20.0);
@@ -238,7 +244,6 @@ pub fn process_clip(
         }
     }
 
-    // Max 6.0 sec = 96_000 samples = 192_000 bytes
     let max_samples = (TARGET_SAMPLE_RATE as f32 * MAX_CLIP_SECS) as usize;
     if resampled.len() > max_samples {
         resampled.truncate(max_samples);
@@ -253,38 +258,4 @@ pub fn process_clip(
     }
 
     (pcm_i16, pcm_bytes)
-}
-
-#[derive(Clone, Default)]
-pub struct AudioPreview {
-    active_sink: Arc<Mutex<Option<Arc<Sink>>>>,
-}
-
-impl AudioPreview {
-    pub fn play(&self, samples: Vec<i16>, sample_rate: u32) {
-        self.stop();
-        let active_sink = Arc::clone(&self.active_sink);
-        thread::spawn(move || {
-            let Ok((_stream, handle)) = OutputStream::try_default() else {
-                return;
-            };
-            let Ok(sink) = Sink::try_new(&handle) else {
-                return;
-            };
-            let sink = Arc::new(sink);
-            {
-                let mut guard = active_sink.lock().unwrap();
-                *guard = Some(Arc::clone(&sink));
-            }
-            let buf = SamplesBuffer::new(1, sample_rate, samples);
-            sink.append(buf);
-            sink.sleep_until_end();
-        });
-    }
-
-    pub fn stop(&self) {
-        if let Some(sink) = self.active_sink.lock().unwrap().take() {
-            sink.stop();
-        }
-    }
 }

@@ -333,3 +333,13 @@ mod imp {
 }
 
 pub use imp::{SppStream, list_devices};
+
+impl freebuds_casesound_core::SppTransport for SppStream {
+    fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+        SppStream::write_all(self, data)
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        SppStream::read(self, buf)
+    }
+}

@@ -2,3 +2,13 @@
 Cargo.lock
 *.pcm
 *.log
+
+# Android Studio / Gradle
+android/.gradle/
+android/build/
+android/*/build/
+android/.idea/
+android/local.properties
+android/*.iml
+android/*/*.iml
+

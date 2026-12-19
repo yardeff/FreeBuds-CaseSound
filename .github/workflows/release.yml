@@ -28,7 +28,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --target ${{ matrix.target }} -p freebuds-casesound
 
       - name: Prepare release asset
         shell: bash
@@ -49,7 +49,7 @@ jobs:
       - name: Read version from Cargo.toml
         id: ver
         run: |
-          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          VERSION=$(grep -m1 '^version' desktop/Cargo.toml | cut -d'"' -f2)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4

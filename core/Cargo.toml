@@ -1,0 +1,17 @@
+[package]
+name = "freebuds-casesound-core"
+version = "0.1.3"
+edition = "2024"
+description = "Shared audio DSP and Huawei SPP case-sound core"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+android = ["dep:jni"]
+
+[dependencies]
+symphonia = { version = "0.5", features = ["mp3", "wav", "ogg", "vorbis", "flac", "aac", "isomp4"] }
+sha2 = "0.10"
+jni = { version = "0.21", optional = true }

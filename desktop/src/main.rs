@@ -1,8 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod audio;
 mod bt;
-mod huawei;
+mod preview;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -10,12 +9,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, Sense, Stroke, Vec2};
 
-use audio::{AudioPreview, LoadedAudio, MAX_CLIP_SECS, TARGET_SAMPLE_RATE, decode_file, process_clip};
-use bt::{BtDevice, list_devices};
-use huawei::{EarbudsCaseStatus, flash_case_sound, monitor_earbuds_in_case};
+use bt::{BtDevice, SppStream, list_devices};
+use freebuds_casesound_core::audio::{
+    LoadedAudio, MAX_CLIP_SECS, TARGET_SAMPLE_RATE, decode_file, process_clip,
+};
+use freebuds_casesound_core::huawei::{
+    EarbudsCaseStatus, flash_case_sound, monitor_earbuds_in_case,
+};
+use preview::AudioPreview;
 
 // Material You (M3) Dark Palette
 const M3_SURFACE: Color32 = Color32::from_rgb(20, 18, 24);              // #141218
@@ -256,14 +261,21 @@ impl App {
         let stop_clone = Arc::clone(&stop);
         let (tx, rx) = mpsc::channel();
         let handle = thread::spawn(move || {
-            monitor_earbuds_in_case(&mac, &stop_clone, |res| match res {
-                Ok(st) => {
-                    let _ = tx.send(MonitorEvent::Status(st));
+            match SppStream::connect(&mac, 1, Duration::from_secs(5)) {
+                Ok(mut stream) => {
+                    monitor_earbuds_in_case(&mut stream, &stop_clone, |res| match res {
+                        Ok(st) => {
+                            let _ = tx.send(MonitorEvent::Status(st));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(MonitorEvent::Error(e));
+                        }
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(MonitorEvent::Error(e));
                 }
-            });
+            }
         });
         self.monitor_stop = Some(stop);
         self.monitor_rx = Some(rx);
@@ -1157,9 +1169,15 @@ impl eframe::App for App {
                                                         }
                                                         Ok(())
                                                     } else {
-                                                        flash_case_sound(&mac, &pcm_bytes, &name, 15, |pct, msg| {
-                                                            let _ = tx.send(WorkerEvent::Progress(pct, msg.to_string()));
-                                                        })
+                                                        let _ = tx.send(WorkerEvent::Progress(0, "Connecting via Bluetooth SPP...".to_string()));
+                                                        match SppStream::connect(&mac, 1, Duration::from_secs(5)) {
+                                                            Ok(mut stream) => {
+                                                                flash_case_sound(&mut stream, &pcm_bytes, &name, 15, |pct, msg| {
+                                                                    let _ = tx.send(WorkerEvent::Progress(pct, msg.to_string()));
+                                                                })
+                                                            }
+                                                            Err(e) => Err(e),
+                                                        }
                                                     };
                                                     let _ = tx.send(WorkerEvent::Done(res));
                                                 });
