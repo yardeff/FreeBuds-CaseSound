@@ -51,8 +51,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -87,6 +88,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -370,11 +372,15 @@ private fun FreeBudsCaseSoundApp() {
                     }
                 }
 
-                IconButton(
+                FilledTonalIconButton(
                     onClick = { showSettings = true },
                     enabled = !busy,
                 ) {
-                    SettingsGearIcon(color = cs.onSurfaceVariant)
+                    Icon(
+                        painter = painterResource(R.drawable.ic_settings),
+                        contentDescription = str.settingsTitle,
+                        tint = cs.onSecondaryContainer,
+                    )
                 }
             }
 
@@ -802,39 +808,6 @@ private fun FreeBudsCaseSoundApp() {
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SettingsGearIcon(color: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val c = Offset(size.width / 2f, size.height / 2f)
-        val outerR = size.minDimension * 0.36f
-        val innerR = size.minDimension * 0.16f
-        drawCircle(
-            color = color,
-            radius = outerR,
-            center = c,
-            style = Stroke(width = 2.dp.toPx()),
-        )
-        drawCircle(
-            color = color,
-            radius = innerR,
-            center = c,
-            style = Stroke(width = 1.8.dp.toPx()),
-        )
-        for (i in 0 until 8) {
-            val angle = (i * 45.0) * PI / 180.0
-            val p1 = Offset(
-                c.x + (outerR - 0.5.dp.toPx()) * cos(angle).toFloat(),
-                c.y + (outerR - 0.5.dp.toPx()) * sin(angle).toFloat(),
-            )
-            val p2 = Offset(
-                c.x + (outerR + 3.dp.toPx()) * cos(angle).toFloat(),
-                c.y + (outerR + 3.dp.toPx()) * sin(angle).toFloat(),
-            )
-            drawLine(color = color, start = p1, end = p2, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
         }
     }
 }
