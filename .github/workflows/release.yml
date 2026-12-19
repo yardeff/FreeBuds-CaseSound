@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    if: contains(github.event.head_commit.message, '[build]')
+    if: contains(github.event.head_commit.message, '[build]') || contains(github.event.head_commit.message, '[build-win]')
     strategy:
       matrix:
         include:
@@ -40,7 +40,7 @@ jobs:
           path: ${{ matrix.artifact_name }}
 
   build-android:
-    if: contains(github.event.head_commit.message, '[build]')
+    if: contains(github.event.head_commit.message, '[build]') || contains(github.event.head_commit.message, '[build-android]')
     runs-on: ubuntu-latest
 
     steps:
@@ -55,11 +55,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install NDK and cargo-ndk
         run: |
-          sdkmanager "ndk;27.0.12077973"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n1)
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
 
@@ -98,7 +101,14 @@ jobs:
 
   release:
     needs: [build, build-android]
-    if: contains(github.event.head_commit.message, '[build]')
+    if: >-
+      always() &&
+      (needs.build.result == 'success' || needs.build-android.result == 'success') &&
+      needs.build.result != 'failure' &&
+      needs.build-android.result != 'failure' &&
+      (contains(github.event.head_commit.message, '[build]') ||
+       contains(github.event.head_commit.message, '[build-win]') ||
+       contains(github.event.head_commit.message, '[build-android]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
