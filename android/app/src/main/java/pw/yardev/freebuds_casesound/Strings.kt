@@ -60,6 +60,7 @@ data class AppStrings(
     val aboutDesc: String,
     val telegramLabel: String,
     val versionLabel: String,
+    val supportedDevicesLabel: String,
 )
 
 private val EnStrings = AppStrings(
@@ -112,8 +113,9 @@ private val EnStrings = AppStrings(
     demoModeDesc = "Test the flow without real earbuds",
     aboutLabel = "About",
     aboutDesc = "Custom charging case opening sound uploader for supported HUAWEI FreeBuds.",
-    telegramLabel = "Telegram channel",
+    telegramLabel = "Telegram",
     versionLabel = "Version",
+    supportedDevicesLabel = "Supported",
 )
 
 private val RuStrings = AppStrings(
@@ -166,8 +168,9 @@ private val RuStrings = AppStrings(
     demoModeDesc = "Проверка интерфейса без реальных наушников",
     aboutLabel = "О приложении",
     aboutDesc = "Загрузка своего звука открытия кейса для поддерживаемых наушников HUAWEI FreeBuds.",
-    telegramLabel = "Telegram-канал",
+    telegramLabel = "Telegram",
     versionLabel = "Версия",
+    supportedDevicesLabel = "Поддержка",
 )
 
 fun stringsFor(lang: AppLang): AppStrings {

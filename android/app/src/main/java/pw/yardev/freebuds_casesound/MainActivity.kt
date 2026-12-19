@@ -766,27 +766,39 @@ private fun FreeBudsCaseSoundApp() {
                             color = cs.onSurface,
                             fontSize = 13.5.sp,
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(str.supportedDevicesLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
+                            Text("HUAWEI FreeBuds Pro 5", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(str.versionLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
-                            Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TG_URL)))
-                            },
-                            shape = CircleShape,
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp),
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TG_URL)))
+                                }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Text(str.telegramLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
                             Text(
-                                text = "${str.telegramLabel}: @yardev_code",
-                                fontSize = 14.sp,
+                                text = "@yardev_code",
+                                color = cs.primary,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
