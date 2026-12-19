@@ -141,15 +141,20 @@ object BluetoothCaseClient {
             return Result.failure(IllegalArgumentException("Invalid MAC: $mac", t))
         }
 
-        // Try standard SPP UUID first, then fallback to RFCOMM channel 1
+        // Try direct RFCOMM channel 1 first (fastest, avoids slow SDP lookup on Huawei SPP)
         val candidates = listOf(
-            { device.createRfcommSocketToServiceRecord(SPP_UUID) },
-            { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            {
+                @Suppress("DEPRECATION")
+                val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(device, 1) as BluetoothSocket
+            },
             {
                 @Suppress("DEPRECATION")
                 val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
                 m.invoke(device, 1) as BluetoothSocket
             },
+            { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            { device.createRfcommSocketToServiceRecord(SPP_UUID) },
         )
 
         var lastErr: Throwable? = null

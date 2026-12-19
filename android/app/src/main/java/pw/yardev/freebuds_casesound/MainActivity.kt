@@ -1,6 +1,8 @@
 package pw.yardev.freebuds_casesound
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -12,9 +14,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -45,17 +49,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -89,7 +98,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val FallbackDarkColors = darkColorScheme(
     primary = Color(0xFFD0BCFF),
@@ -120,6 +132,8 @@ private val StatusGreen = Color(0xFF4CAF7D)
 private val StatusAmber = Color(0xFFE0A938)
 
 private const val MAX_CLIP_SECS = 6.0f
+private const val APP_VERSION = "0.1.3"
+private const val TG_URL = "https://t.me/yardev_code"
 
 private enum class WizardStep {
     SelectAudio,
@@ -156,14 +170,23 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FreeBudsCaseSoundApp() {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val prefs = remember { context.getSharedPreferences("casesound_prefs", Context.MODE_PRIVATE) }
     val previewPlayer = remember { AudioPreviewPlayer() }
+
+    var appLang by remember {
+        val saved = prefs.getString("lang", AppLang.System.code)
+        mutableStateOf(AppLang.entries.firstOrNull { it.code == saved } ?: AppLang.System)
+    }
+    val str = remember(appLang) { stringsFor(appLang) }
 
     var step by remember { mutableStateOf(WizardStep.SelectAudio) }
     var demoMode by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
     // Audio state
     var audioHandle by remember { mutableLongStateOf(0L) }
@@ -282,8 +305,8 @@ private fun FreeBudsCaseSoundApp() {
             while (isActive) {
                 val conn = BluetoothCaseClient.connect(context, dev.mac)
                 if (conn.isFailure) {
-                    monitorError = conn.exceptionOrNull()?.message ?: "Open case to connect"
-                    delay(1000)
+                    monitorError = conn.exceptionOrNull()?.message ?: str.openCaseToConnectHint
+                    delay(800)
                     continue
                 }
                 conn.getOrNull()?.use { bridge ->
@@ -299,13 +322,13 @@ private fun FreeBudsCaseSoundApp() {
                             )
                             monitorError = null
                         } else {
-                            monitorError = "Lost connection to case"
+                            monitorError = "Lost connection"
                             break
                         }
-                        delay(700)
+                        delay(450)
                     }
                 }
-                delay(700)
+                delay(500)
             }
         }
     }
@@ -320,7 +343,7 @@ private fun FreeBudsCaseSoundApp() {
                 .safeDrawingPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
-            // Clean mobile top bar
+            // Clean top bar: Title + Settings gear
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -334,25 +357,25 @@ private fun FreeBudsCaseSoundApp() {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "Step ${step.ordinal + 1} of 4",
-                        color = cs.onSurfaceVariant,
-                        fontSize = 13.sp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = str.stepOf(step.ordinal + 1),
+                            color = cs.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                        if (demoMode) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusBadge(text = "DEMO", color = cs.primary)
+                        }
+                    }
                 }
 
-                FilterChip(
-                    selected = demoMode,
+                IconButton(
+                    onClick = { showSettings = true },
                     enabled = !busy,
-                    onClick = {
-                        demoMode = !demoMode
-                        refreshDevices()
-                        if (step == WizardStep.CheckInCase) {
-                            caseStatus = if (demoMode) CaseBudsStatus(true, true, 100, 100) else null
-                        }
-                    },
-                    label = { Text("Demo", fontSize = 12.sp) },
-                )
+                ) {
+                    SettingsGearIcon(color = cs.onSurfaceVariant)
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -380,7 +403,6 @@ private fun FreeBudsCaseSoundApp() {
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Main step content directly on native layout (no cramped desktop frame)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -397,6 +419,7 @@ private fun FreeBudsCaseSoundApp() {
                 ) { currentStep ->
                     when (currentStep) {
                         WizardStep.SelectAudio -> StepSelectAudio(
+                            str = str,
                             fileName = fileName,
                             totalDuration = totalDuration,
                             startSec = startSec,
@@ -429,6 +452,7 @@ private fun FreeBudsCaseSoundApp() {
                         )
 
                         WizardStep.ConnectEarbuds -> StepConnectEarbuds(
+                            str = str,
                             hasPermission = hasBtPerm || demoMode,
                             device = devices.getOrNull(selectedIdx),
                             hasMultiple = devices.size > 1,
@@ -453,6 +477,7 @@ private fun FreeBudsCaseSoundApp() {
                         )
 
                         WizardStep.CheckInCase -> StepCheckInCase(
+                            str = str,
                             status = caseStatus,
                             error = monitorError,
                             demoMode = demoMode,
@@ -465,6 +490,7 @@ private fun FreeBudsCaseSoundApp() {
                         )
 
                         WizardStep.Flash -> StepFlash(
+                            str = str,
                             busy = busy,
                             progress = progress,
                             done = done,
@@ -483,9 +509,9 @@ private fun FreeBudsCaseSoundApp() {
                                 val name = toneName
                                 thread(isDaemon = true, name = "flash-worker") {
                                     val err: String? = if (isDemo) {
-                                        for (p in 5..100 step 5) {
+                                        for (p in 4..100 step 4) {
                                             progress = p
-                                            Thread.sleep(90)
+                                            Thread.sleep(75)
                                         }
                                         null
                                     } else {
@@ -552,7 +578,7 @@ private fun FreeBudsCaseSoundApp() {
                             .weight(1f)
                             .height(50.dp),
                     ) {
-                        Text("Back", fontSize = 15.sp, maxLines = 1)
+                        Text(str.back, fontSize = 15.sp, maxLines = 1)
                     }
                 }
 
@@ -569,7 +595,7 @@ private fun FreeBudsCaseSoundApp() {
                             .weight(1f)
                             .height(50.dp),
                     ) {
-                        Text("Next", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
                     WizardStep.ConnectEarbuds -> Button(
@@ -580,7 +606,7 @@ private fun FreeBudsCaseSoundApp() {
                             .weight(1f)
                             .height(50.dp),
                     ) {
-                        Text("Next", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
                     WizardStep.CheckInCase -> {
@@ -598,7 +624,7 @@ private fun FreeBudsCaseSoundApp() {
                                 .weight(1f)
                                 .height(50.dp),
                         ) {
-                            Text("Next", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
 
@@ -607,10 +633,215 @@ private fun FreeBudsCaseSoundApp() {
             }
         }
     }
+
+    if (showSettings) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSettings = false },
+            sheetState = sheetState,
+            containerColor = cs.surfaceVariant,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                Text(
+                    text = str.settingsTitle,
+                    color = cs.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Language selector
+                Text(
+                    text = str.languageLabel,
+                    color = cs.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        AppLang.System to str.langSystem,
+                        AppLang.En to str.langEnglish,
+                        AppLang.Ru to str.langRussian,
+                    ).forEach { (lang, label) ->
+                        FilterChip(
+                            selected = appLang == lang,
+                            onClick = {
+                                appLang = lang
+                                prefs.edit().putString("lang", lang.code).apply()
+                            },
+                            label = {
+                                Text(
+                                    label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Demo mode switch
+                Surface(
+                    color = cs.background,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                demoMode = !demoMode
+                                refreshDevices()
+                                if (step == WizardStep.CheckInCase) {
+                                    caseStatus = if (demoMode) CaseBudsStatus(true, true, 100, 100) else null
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = str.demoModeLabel,
+                                color = cs.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = str.demoModeDesc,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                        Switch(
+                            checked = demoMode,
+                            onCheckedChange = {
+                                demoMode = it
+                                refreshDevices()
+                                if (step == WizardStep.CheckInCase) {
+                                    caseStatus = if (demoMode) CaseBudsStatus(true, true, 100, 100) else null
+                                }
+                            },
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // About + Telegram channel
+                Text(
+                    text = str.aboutLabel,
+                    color = cs.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = cs.background,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = str.aboutDesc,
+                            color = cs.onSurface,
+                            fontSize = 13.5.sp,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(str.versionLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
+                            Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = cs.primaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TG_URL)))
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = str.telegramLabel,
+                                    color = cs.onPrimaryContainer,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "@yardev_code",
+                                    color = cs.primary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGearIcon(color: Color) {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val outerR = size.minDimension * 0.36f
+        val innerR = size.minDimension * 0.16f
+        drawCircle(
+            color = color,
+            radius = outerR,
+            center = c,
+            style = Stroke(width = 2.dp.toPx()),
+        )
+        drawCircle(
+            color = color,
+            radius = innerR,
+            center = c,
+            style = Stroke(width = 1.8.dp.toPx()),
+        )
+        for (i in 0 until 8) {
+            val angle = (i * 45.0) * PI / 180.0
+            val p1 = Offset(
+                c.x + (outerR - 0.5.dp.toPx()) * cos(angle).toFloat(),
+                c.y + (outerR - 0.5.dp.toPx()) * sin(angle).toFloat(),
+            )
+            val p2 = Offset(
+                c.x + (outerR + 3.dp.toPx()) * cos(angle).toFloat(),
+                c.y + (outerR + 3.dp.toPx()) * sin(angle).toFloat(),
+            )
+            drawLine(color = color, start = p1, end = p2, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+        }
+    }
 }
 
 @Composable
 private fun StepSelectAudio(
+    str: AppStrings,
     fileName: String?,
     totalDuration: Float,
     startSec: Float,
@@ -625,7 +856,7 @@ private fun StepSelectAudio(
     val cs = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Choose your sound",
+            text = str.chooseSoundTitle,
             color = cs.onSurface,
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
@@ -645,14 +876,15 @@ private fun StepSelectAudio(
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(24.dp)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Tap to choose audio file",
+                            text = str.tapToChooseAudio,
                             color = cs.onSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "MP3, WAV, OGG, FLAC, M4A (up to 6s)",
+                            text = str.supportedFormatsHint,
                             color = cs.onSurfaceVariant,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
@@ -713,7 +945,7 @@ private fun StepSelectAudio(
                             fontSize = 13.sp,
                         )
                         Text(
-                            text = "Drag handles to trim",
+                            text = str.dragHandlesHint,
                             color = cs.onSurfaceVariant,
                             fontSize = 12.sp,
                         )
@@ -723,7 +955,6 @@ private fun StepSelectAudio(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Equal-width action buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -736,7 +967,7 @@ private fun StepSelectAudio(
                         .weight(1f)
                         .height(44.dp),
                 ) {
-                    Text("Preview", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(str.preview, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 FilledTonalButton(
                     onClick = onStop,
@@ -746,7 +977,7 @@ private fun StepSelectAudio(
                         .weight(1f)
                         .height(44.dp),
                 ) {
-                    Text("Stop", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(str.stop, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 FilledTonalButton(
                     onClick = onPickFile,
@@ -756,7 +987,7 @@ private fun StepSelectAudio(
                         .weight(1f)
                         .height(44.dp),
                 ) {
-                    Text("Change", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(str.change, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -777,12 +1008,11 @@ private fun WaveformTrimmer(
     onRangeChange: (Float, Float) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    // Keep latest values via rememberUpdatedState so pointerInput never restarts mid-drag!
     val curStart by rememberUpdatedState(startSec)
     val curDur by rememberUpdatedState(durationSec)
     val curOnChange by rememberUpdatedState(onRangeChange)
 
-    var dragKind by remember { mutableIntStateOf(0) } // 1=left, 2=right, 3=move
+    var dragKind by remember { mutableIntStateOf(0) }
     var anchorOffsetSec by remember { mutableFloatStateOf(0f) }
 
     Box(
@@ -915,6 +1145,7 @@ private fun WaveformTrimmer(
 
 @Composable
 private fun StepConnectEarbuds(
+    str: AppStrings,
     hasPermission: Boolean,
     device: FreeBudsDevice?,
     hasMultiple: Boolean,
@@ -925,7 +1156,7 @@ private fun StepConnectEarbuds(
     val cs = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Connect your earbuds",
+            text = str.connectTitle,
             color = cs.onSurface,
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
@@ -940,14 +1171,14 @@ private fun StepConnectEarbuds(
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
-                        text = "Bluetooth permission required",
+                        text = str.btPermRequired,
                         color = StatusAmber,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Grant Bluetooth access so the app can find and flash your FreeBuds.",
+                        text = str.btPermDesc,
                         color = cs.onSurfaceVariant,
                         fontSize = 13.5.sp,
                     )
@@ -961,7 +1192,7 @@ private fun StepConnectEarbuds(
                     .fillMaxWidth()
                     .height(48.dp),
             ) {
-                Text("Grant permission", fontSize = 15.sp)
+                Text(str.grantPerm, fontSize = 15.sp)
             }
         } else {
             if (device != null) {
@@ -990,18 +1221,14 @@ private fun StepConnectEarbuds(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         StatusBadge(
-                            text = if (device.connected) "Connected" else "Standby",
+                            text = if (device.connected) str.connected else str.standby,
                             color = if (device.connected) StatusGreen else StatusAmber,
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = if (device.connected) {
-                        "Ready. Tap Next to verify earbuds are in the case."
-                    } else {
-                        "Open the charging case with both earbuds inside, then tap Refresh."
-                    },
+                    text = if (device.connected) str.readyToCheckHint else str.openCaseToConnectHint,
                     color = if (device.connected) cs.onSurfaceVariant else StatusAmber,
                     fontSize = 13.5.sp,
                 )
@@ -1013,14 +1240,14 @@ private fun StepConnectEarbuds(
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text(
-                            text = "No FreeBuds found",
+                            text = str.noFreeBudsFound,
                             color = StatusAmber,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Pair your FreeBuds in Android Bluetooth settings, then tap Refresh.",
+                            text = str.pairInSettingsHint,
                             color = cs.onSurfaceVariant,
                             fontSize = 13.5.sp,
                         )
@@ -1040,7 +1267,7 @@ private fun StepConnectEarbuds(
                         .weight(1f)
                         .height(46.dp),
                 ) {
-                    Text("Refresh", maxLines = 1)
+                    Text(str.refresh, maxLines = 1)
                 }
                 if (hasMultiple) {
                     FilledTonalButton(
@@ -1050,7 +1277,7 @@ private fun StepConnectEarbuds(
                             .weight(1f)
                             .height(46.dp),
                     ) {
-                        Text("Switch device", maxLines = 1)
+                        Text(str.switchDevice, maxLines = 1)
                     }
                 }
             }
@@ -1060,6 +1287,7 @@ private fun StepConnectEarbuds(
 
 @Composable
 private fun StepCheckInCase(
+    str: AppStrings,
     status: CaseBudsStatus?,
     error: String?,
     demoMode: Boolean,
@@ -1069,7 +1297,7 @@ private fun StepCheckInCase(
     val cs = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Place both earbuds in case",
+            text = str.checkCaseTitle,
             color = cs.onSurface,
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
@@ -1083,8 +1311,9 @@ private fun StepCheckInCase(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             BudSideCard(
+                str = str,
                 label = "L",
-                title = "Left Earbud",
+                title = str.leftEarbud,
                 inCase = status?.leftInCase,
                 pct = status?.leftPct,
                 clickable = demoMode,
@@ -1094,8 +1323,9 @@ private fun StepCheckInCase(
                     .fillMaxSize(),
             )
             BudSideCard(
+                str = str,
                 label = "R",
-                title = "Right Earbud",
+                title = str.rightEarbud,
                 inCase = status?.rightInCase,
                 pct = status?.rightPct,
                 clickable = demoMode,
@@ -1110,22 +1340,18 @@ private fun StepCheckInCase(
 
         val (msg, col) = when {
             status != null && status.leftInCase && status.rightInCase -> {
-                if (demoMode) {
-                    "Both earbuds are inside. (Tap L or R card to test)" to StatusGreen
-                } else {
-                    "Both earbuds are inside the open case. Tap Next to flash!" to StatusGreen
-                }
+                if (demoMode) str.bothInsideDemo to StatusGreen else str.bothInsideReady to StatusGreen
             }
             status != null && !status.leftInCase && !status.rightInCase ->
-                "Put both earbuds back into the open case!" to cs.error
+                str.putBothBack to cs.error
             status != null && !status.leftInCase ->
-                "Left earbud removed — put it back into the case!" to cs.error
+                str.putLeftBack to cs.error
             status != null ->
-                "Right earbud removed — put it back into the case!" to cs.error
+                str.putRightBack to cs.error
             error != null ->
-                "Waiting for case... ($error)" to StatusAmber
+                str.waitingForCase(error) to StatusAmber
             else ->
-                "Checking if both earbuds are inside the open case..." to StatusAmber
+                str.checkingCasePrompt to StatusAmber
         }
 
         Text(text = msg, color = col, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
@@ -1134,6 +1360,7 @@ private fun StepCheckInCase(
 
 @Composable
 private fun BudSideCard(
+    str: AppStrings,
     label: String,
     title: String,
     inCase: Boolean?,
@@ -1144,9 +1371,9 @@ private fun BudSideCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val (accentCol, statusText) = when (inCase) {
-        true -> StatusGreen to "In case (${pct ?: 100}%)"
-        false -> cs.error to "Put back!"
-        null -> cs.outline to "Checking..."
+        true -> StatusGreen to str.inCasePct(pct ?: 100)
+        false -> cs.error to str.putBack
+        null -> cs.outline to str.checking
     }
 
     Surface(
@@ -1182,6 +1409,7 @@ private fun BudSideCard(
 
 @Composable
 private fun StepFlash(
+    str: AppStrings,
     busy: Boolean,
     progress: Int,
     done: Boolean,
@@ -1190,15 +1418,24 @@ private fun StepFlash(
     onReset: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    val infinite = rememberInfiniteTransition(label = "upload-arrow")
-    val arrowPhase by infinite.animateFloat(
+    val smoothProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0, 100) / 100f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "flash-progress",
+    )
+
+    val infinite = rememberInfiniteTransition(label = "pulse")
+    val pulse1 by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "phase",
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+        label = "p1",
+    )
+    val pulse2 by infinite.animateFloat(
+        initialValue = 0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart),
+        label = "p2",
     )
 
     Column(
@@ -1206,125 +1443,179 @@ private fun StepFlash(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Canvas(modifier = Modifier.size(120.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val radius = 48.dp.toPx()
-            val strokeW = 4.5.dp.toPx()
+        Box(
+            modifier = Modifier.size(230.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val baseR = 66.dp.toPx()
+                val ringW = 6.dp.toPx()
 
-            drawCircle(
-                color = cs.surfaceVariant,
-                radius = radius,
-                center = center,
-                style = Stroke(width = strokeW),
-            )
-
-            if (done) {
-                drawCircle(
-                    color = StatusGreen,
-                    radius = radius,
-                    center = center,
-                    style = Stroke(width = strokeW),
-                )
-                drawLine(
-                    color = StatusGreen,
-                    start = center + Offset(-14.dp.toPx(), 2.dp.toPx()),
-                    end = center + Offset(-4.dp.toPx(), 12.dp.toPx()),
-                    strokeWidth = 3.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = StatusGreen,
-                    start = center + Offset(-4.dp.toPx(), 12.dp.toPx()),
-                    end = center + Offset(15.dp.toPx(), -9.dp.toPx()),
-                    strokeWidth = 3.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            } else {
-                if (busy && progress > 0) {
-                    drawArc(
-                        color = cs.primary,
-                        startAngle = -90f,
-                        sweepAngle = (progress.coerceIn(0, 100) / 100f) * 360f,
-                        useCenter = false,
-                        topLeft = Offset(center.x - radius, center.y - radius),
-                        size = Size(radius * 2f, radius * 2f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                // Expanding soundwave ripples around the core ring
+                if (busy || !done) {
+                    val waveColor = if (error != null) cs.error else cs.primary
+                    val speedScale = if (busy) 1f else 0.45f
+                    listOf(pulse1 % 1f, pulse2 % 1f).forEach { p ->
+                        val r = baseR + 10.dp.toPx() + p * 38.dp.toPx()
+                        val alpha = (1f - p) * (if (busy) 0.35f else 0.14f) * speedScale + 0.02f
+                        drawCircle(
+                            color = waveColor.copy(alpha = alpha),
+                            radius = r,
+                            center = center,
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                    }
+                } else {
+                    // Soft glow when done
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(StatusGreen.copy(alpha = 0.25f), Color.Transparent),
+                            center = center,
+                            radius = baseR + 36.dp.toPx(),
+                        ),
+                        radius = baseR + 36.dp.toPx(),
+                        center = center,
                     )
                 }
 
-                val offsetY = if (busy) 6.dp.toPx() - arrowPhase * 14.dp.toPx() else 0f
-                val ac = center + Offset(0f, offsetY)
-                val arrowCol = if (error != null) cs.error else cs.primary
-                val arrowW = 3.dp.toPx()
-                drawLine(
-                    color = arrowCol,
-                    start = ac + Offset(0f, 14.dp.toPx()),
-                    end = ac + Offset(0f, -13.dp.toPx()),
-                    strokeWidth = arrowW,
-                    cap = StrokeCap.Round,
+                // Inner background disc
+                drawCircle(
+                    color = cs.surfaceVariant,
+                    radius = baseR,
+                    center = center,
                 )
-                drawLine(
-                    color = arrowCol,
-                    start = ac + Offset(-10.dp.toPx(), -2.dp.toPx()),
-                    end = ac + Offset(0f, -14.dp.toPx()),
-                    strokeWidth = arrowW,
-                    cap = StrokeCap.Round,
+
+                // Track ring
+                drawCircle(
+                    color = cs.outline.copy(alpha = 0.45f),
+                    radius = baseR,
+                    center = center,
+                    style = Stroke(width = ringW),
                 )
-                drawLine(
-                    color = arrowCol,
-                    start = ac + Offset(10.dp.toPx(), -2.dp.toPx()),
-                    end = ac + Offset(0f, -14.dp.toPx()),
-                    strokeWidth = arrowW,
-                    cap = StrokeCap.Round,
+
+                if (done) {
+                    drawCircle(
+                        color = StatusGreen,
+                        radius = baseR,
+                        center = center,
+                        style = Stroke(width = ringW),
+                    )
+                    drawLine(
+                        color = StatusGreen,
+                        start = center + Offset(-20.dp.toPx(), 2.dp.toPx()),
+                        end = center + Offset(-5.dp.toPx(), 17.dp.toPx()),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = StatusGreen,
+                        start = center + Offset(-5.dp.toPx(), 17.dp.toPx()),
+                        end = center + Offset(22.dp.toPx(), -14.dp.toPx()),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                } else {
+                    if (busy && smoothProgress > 0f) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                colors = listOf(cs.primary, cs.tertiary, cs.primary),
+                                center = center,
+                            ),
+                            startAngle = -90f,
+                            sweepAngle = smoothProgress * 360f,
+                            useCenter = false,
+                            topLeft = Offset(center.x - baseR, center.y - baseR),
+                            size = Size(baseR * 2f, baseR * 2f),
+                            style = Stroke(width = ringW, cap = StrokeCap.Round),
+                        )
+                    }
+
+                    if (!busy) {
+                        // Clean upload arrow when idle
+                        val arrowCol = if (error != null) cs.error else cs.primary
+                        val aw = 3.5.dp.toPx()
+                        drawLine(
+                            color = arrowCol,
+                            start = center + Offset(0f, 16.dp.toPx()),
+                            end = center + Offset(0f, -15.dp.toPx()),
+                            strokeWidth = aw,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = arrowCol,
+                            start = center + Offset(-12.dp.toPx(), -3.dp.toPx()),
+                            end = center + Offset(0f, -16.dp.toPx()),
+                            strokeWidth = aw,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = arrowCol,
+                            start = center + Offset(12.dp.toPx(), -3.dp.toPx()),
+                            end = center + Offset(0f, -16.dp.toPx()),
+                            strokeWidth = aw,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+
+            if (busy && !done) {
+                Text(
+                    text = "$progress%",
+                    color = cs.primary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         when {
-            error != null -> Text(error, color = cs.error, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+            error != null -> Text(error, color = cs.error, fontSize = 14.sp, textAlign = TextAlign.Center)
             done -> Text(
-                "Done! Close & open the case to hear it",
+                text = str.flashDone,
                 color = StatusGreen,
-                fontSize = 15.5.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
             )
             busy -> Text(
-                "$progress%",
-                color = cs.primary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
+                text = str.flashUploading,
+                color = cs.onSurfaceVariant,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
             )
             else -> Text(
-                "Ready to flash",
+                text = str.flashReadyHint,
                 color = cs.onSurfaceVariant,
                 fontSize = 14.5.sp,
+                textAlign = TextAlign.Center,
             )
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(26.dp))
 
         if (done && !busy) {
             Button(
                 onClick = onReset,
                 shape = CircleShape,
                 modifier = Modifier
-                    .fillMaxWidth(0.65f)
-                    .height(48.dp),
+                    .fillMaxWidth()
+                    .height(52.dp),
             ) {
-                Text("Flash another", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(str.flashAnother, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         } else if (!busy) {
             Button(
                 onClick = onFlash,
                 shape = CircleShape,
                 modifier = Modifier
-                    .fillMaxWidth(0.65f)
-                    .height(48.dp),
+                    .fillMaxWidth()
+                    .height(52.dp),
             ) {
-                Text("Flash", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(str.flashButton, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1348,7 +1639,7 @@ private fun StatusBadge(text: String, color: Color) {
     }
 }
 
-private fun hasBluetoothPermissions(context: android.content.Context): Boolean {
+private fun hasBluetoothPermissions(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
@@ -1358,7 +1649,7 @@ private fun hasBluetoothPermissions(context: android.content.Context): Boolean {
     }
 }
 
-private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {
+private fun queryDisplayName(context: Context, uri: Uri): String? {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) {
             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
