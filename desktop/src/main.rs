@@ -68,10 +68,82 @@ enum MonitorEvent {
     Error(String),
 }
 
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available { version: String, url: String },
+    Failed,
+}
+
+const RELEASES_API_URL: &str = "https://api.github.com/repos/yardeff/FreeBuds-CaseSound/releases/latest";
+const RELEASES_PAGE_URL: &str = "https://github.com/yardeff/FreeBuds-CaseSound/releases/latest";
+
+fn parse_version_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches(['v', 'V']).split('-').next().unwrap_or("");
+    let mut parts = clean.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn is_newer_version(remote: &str, local: &str) -> bool {
+    parse_version_tuple(remote) > parse_version_tuple(local)
+}
+
+fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let idx = json.find(&pat)?;
+    let rest = &json[idx + pat.len()..];
+    let colon = rest.find(':')?;
+    let after_colon = rest[colon + 1..].trim_start();
+    if !after_colon.starts_with('"') {
+        return None;
+    }
+    let content = &after_colon[1..];
+    let end = content.find('"')?;
+    Some(content[..end].to_string())
+}
+
+fn fetch_latest_release() -> UpdateState {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build();
+    let resp = agent
+        .get(RELEASES_API_URL)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", &format!("FreeBuds-CaseSound/{APP_VERSION}"))
+        .call();
+    let Ok(resp) = resp else {
+        return UpdateState::Failed;
+    };
+    let Ok(body) = resp.into_string() else {
+        return UpdateState::Failed;
+    };
+    let Some(tag_raw) = extract_json_str(&body, "tag_name") else {
+        return UpdateState::Failed;
+    };
+    let tag = tag_raw.trim_start_matches(['v', 'V']).to_string();
+    if tag.is_empty() {
+        return UpdateState::Failed;
+    }
+    let url = extract_json_str(&body, "html_url")
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| RELEASES_PAGE_URL.to_string());
+    if is_newer_version(&tag, APP_VERSION) {
+        UpdateState::Available { version: tag, url }
+    } else {
+        UpdateState::UpToDate
+    }
+}
+
 struct App {
     step: Step,
     demo_mode: bool,
     show_settings: bool,
+    show_info: bool,
     lang: AppLang,
 
     devices: Vec<BtDevice>,
@@ -98,6 +170,10 @@ struct App {
     monitor_stop: Option<Arc<AtomicBool>>,
     monitor_rx: Option<Receiver<MonitorEvent>>,
     monitor_handle: Option<JoinHandle<()>>,
+    last_device_refresh: std::time::Instant,
+    update_state: UpdateState,
+    update_rx: Option<Receiver<UpdateState>>,
+    update_dismissed: bool,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -196,6 +272,7 @@ impl App {
             step: Step::SelectAudio,
             demo_mode,
             show_settings: false,
+            show_info: false,
             lang: AppLang::System,
             devices: Vec::new(),
             selected_idx: 0,
@@ -217,9 +294,24 @@ impl App {
             monitor_stop: None,
             monitor_rx: None,
             monitor_handle: None,
+            last_device_refresh: std::time::Instant::now(),
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            update_dismissed: false,
         };
         app.refresh_devices();
+        app.start_update_check();
         app
+    }
+
+    fn start_update_check(&mut self) {
+        self.update_state = UpdateState::Checking;
+        self.update_dismissed = false;
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(fetch_latest_release());
+        });
     }
 
     fn refresh_devices(&mut self) {
@@ -232,8 +324,11 @@ impl App {
             self.selected_idx = 0;
             return;
         }
+        let prev_mac = self.devices.get(self.selected_idx).map(|d| d.mac.clone());
         self.devices = filter_freebuds(list_devices());
-        self.selected_idx = 0;
+        self.selected_idx = prev_mac
+            .and_then(|mac| self.devices.iter().position(|d| d.mac == mac))
+            .unwrap_or(0);
     }
 
     fn load_audio(&mut self, path: PathBuf) {
@@ -427,13 +522,27 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if let Some(rx) = &self.update_rx {
+            if let Ok(state) = rx.try_recv() {
+                self.update_state = state;
+                self.update_rx = None;
+            }
+        }
         if self.busy {
             ctx.request_repaint();
         }
 
+        if self.step == Step::ConnectEarbuds && !self.show_settings && !self.show_info {
+            if self.last_device_refresh.elapsed() >= std::time::Duration::from_millis(1500) {
+                self.refresh_devices();
+                self.last_device_refresh = std::time::Instant::now();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+
         let str = strings_for(self.lang);
 
-        if self.step == Step::SelectAudio && !self.show_settings {
+        if self.step == Step::SelectAudio && !self.show_settings && !self.show_info {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if let Some(f) = dropped.first() {
                 if let Some(path) = &f.path {
@@ -525,8 +634,14 @@ impl eframe::App for App {
                     let p2 = gc + Vec2::new(ang.cos() * 7.6, ang.sin() * 7.6);
                     ui.painter().line_segment([p1, p2], Stroke::new(1.8_f32, gear_col));
                 }
+                if matches!(self.update_state, UpdateState::Available { .. }) {
+                    ui.painter().circle_filled(gc + Vec2::new(8.0, -8.0), 3.5, M3_PRIMARY);
+                }
                 if gear_resp.clicked() && !self.busy {
                     self.show_settings = !self.show_settings;
+                    if self.show_settings {
+                        self.show_info = false;
+                    }
                 }
 
                 // Step dots
@@ -655,6 +770,33 @@ impl eframe::App for App {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(str.version).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            match &self.update_state {
+                                                UpdateState::Checking => {
+                                                    ui.label(RichText::new(str.checking_updates).font(FontId::proportional(11.5)).color(M3_ON_SURFACE_VARIANT));
+                                                }
+                                                UpdateState::Available { version, url } => {
+                                                    let url_owned = url.clone();
+                                                    if ui.add(egui::Label::new(RichText::new((str.update_available)(version)).font(FontId::proportional(11.5)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
+                                                        ctx.open_url(egui::OpenUrl::new_tab(url_owned));
+                                                    }
+                                                }
+                                                UpdateState::UpToDate => {
+                                                    if ui.add(egui::Label::new(RichText::new(str.up_to_date).font(FontId::proportional(11.5)).color(M3_GREEN)).sense(Sense::click())).clicked() {
+                                                        self.start_update_check();
+                                                    }
+                                                }
+                                                UpdateState::Idle | UpdateState::Failed => {
+                                                    let (lbl, col) = if matches!(self.update_state, UpdateState::Failed) {
+                                                        (str.update_check_failed, M3_AMBER)
+                                                    } else {
+                                                        (str.check_updates, M3_PRIMARY)
+                                                    };
+                                                    if ui.add(egui::Label::new(RichText::new(lbl).font(FontId::proportional(11.5)).strong().color(col)).sense(Sense::click())).clicked() {
+                                                        self.start_update_check();
+                                                    }
+                                                }
+                                            }
+                                            ui.add_space(6.0);
                                             ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.0)).color(M3_ON_SURFACE));
                                         });
                                     });
@@ -666,6 +808,42 @@ impl eframe::App for App {
                                             }
                                         });
                                     });
+                                });
+                        } else if self.show_info {
+                            ui.label(
+                                RichText::new(str.info_title)
+                                    .font(FontId::proportional(18.0))
+                                    .strong()
+                                    .color(M3_ON_SURFACE),
+                            );
+                            ui.add_space(8.0);
+                            egui::ScrollArea::vertical()
+                                .max_height((card_h - 90.0).max(160.0))
+                                .show(ui, |ui| {
+                                    for (idx, (title, body)) in str.info_items.iter().enumerate() {
+                                        if idx > 0 {
+                                            ui.add_space(6.0);
+                                        }
+                                        egui::Frame::new()
+                                            .fill(M3_SURFACE)
+                                            .corner_radius(CornerRadius::same(14))
+                                            .inner_margin(egui::Margin::symmetric(14, 10))
+                                            .show(ui, |ui| {
+                                                ui.set_width((card_w - 72.0).max(180.0));
+                                                ui.label(
+                                                    RichText::new(*title)
+                                                        .font(FontId::proportional(13.5))
+                                                        .strong()
+                                                        .color(M3_PRIMARY),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new(*body)
+                                                        .font(FontId::proportional(12.0))
+                                                        .color(M3_ON_SURFACE_VARIANT),
+                                                );
+                                            });
+                                    }
                                 });
                         } else {
                         match self.step {
@@ -746,7 +924,7 @@ impl eframe::App for App {
                                     let sel_right = sec_to_x(end_sec).max(sel_left + 8.0);
                                     let handle_hit = 10.0_f32;
 
-                                    if !self.show_settings {
+                                    if !self.show_settings && !self.show_info {
                                         if let Some(pos) = ctx.pointer_hover_pos() {
                                             if rect.contains(pos) {
                                                 if (pos.x - sel_left).abs() <= handle_hit
@@ -1029,6 +1207,18 @@ impl eframe::App for App {
                                         }
                                     }
                                 });
+                                ui.add_space(12.0);
+                                egui::Frame::new()
+                                    .fill(M3_SURFACE)
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(egui::Margin::symmetric(14, 10))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(str.close_other_apps_hint)
+                                                .font(FontId::proportional(12.0))
+                                                .color(M3_ON_SURFACE_VARIANT),
+                                        );
+                                    });
                             }
 
                             Step::CheckInCase => {
@@ -1331,7 +1521,7 @@ impl eframe::App for App {
                         }
                         }
 
-                        if !self.show_settings && self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
+                        if !self.show_settings && !self.show_info && self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
                             ui.add_space(8.0);
                             ui.label(RichText::new(&self.status).font(FontId::proportional(12.5)).color(M3_RED));
                         }
@@ -1341,12 +1531,17 @@ impl eframe::App for App {
 
                 // Bottom navigation bar
                 ui.horizontal(|ui| {
-                    if self.show_settings {
+                    if self.show_settings || self.show_info {
                         if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, true).clicked() {
                             self.show_settings = false;
+                            self.show_info = false;
                         }
                     } else {
-                        if self.step != Step::SelectAudio {
+                        if m3_pill_button(ui, str.info_btn, Vec2::new(86.0, 38.0), false, !self.busy).clicked() {
+                            self.show_info = true;
+                            self.show_settings = false;
+                        }
+                        if self.step != Step::SelectAudio && !(self.step == Step::Flash && self.done) {
                             if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, !self.busy).clicked() {
                                 if self.step == Step::CheckInCase {
                                     self.stop_monitor();
@@ -1374,7 +1569,11 @@ impl eframe::App for App {
                                     }
                                 }
                                 Step::ConnectEarbuds => {
-                                    let can_next = !self.devices.is_empty();
+                                    let can_next = self
+                                        .devices
+                                        .get(self.selected_idx)
+                                        .map(|d| d.connected)
+                                        .unwrap_or(false);
                                     if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
                                         self.case_status = None;
                                         self.monitor_error = None;
@@ -1402,6 +1601,53 @@ impl eframe::App for App {
                     }
                 });
             });
+
+        if !self.update_dismissed {
+            if let UpdateState::Available { version, url } = &self.update_state {
+                let version = version.clone();
+                let url = url.clone();
+                egui::Area::new(egui::Id::new("update_modal_card"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(M3_SURFACE_CONTAINER)
+                            .stroke(Stroke::new(1.5_f32, M3_PRIMARY))
+                            .corner_radius(CornerRadius::same(24))
+                            .inner_margin(egui::Margin::same(24))
+                            .show(ui, |ui| {
+                                ui.set_width(340.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(str.update_dialog_title)
+                                            .font(FontId::proportional(20.0))
+                                            .strong()
+                                            .color(M3_ON_SURFACE),
+                                    );
+                                    ui.add_space(10.0);
+                                });
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new((str.update_dialog_body)(&version))
+                                            .font(FontId::proportional(14.0))
+                                            .color(M3_ON_SURFACE_VARIANT),
+                                    );
+                                });
+                                ui.add_space(20.0);
+                                ui.horizontal(|ui| {
+                                    if m3_pill_button(ui, str.later, Vec2::new(164.0, 40.0), false, true).clicked() {
+                                        self.update_dismissed = true;
+                                    }
+                                    ui.add_space(12.0);
+                                    if m3_pill_button(ui, str.download, Vec2::new(164.0, 40.0), true, true).clicked() {
+                                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                                        self.update_dismissed = true;
+                                    }
+                                });
+                            });
+                    });
+            }
+        }
     }
 }
 

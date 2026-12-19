@@ -42,12 +42,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -74,6 +78,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,7 +103,11 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
@@ -134,8 +143,61 @@ private val StatusGreen = Color(0xFF4CAF7D)
 private val StatusAmber = Color(0xFFE0A938)
 
 private const val MAX_CLIP_SECS = 6.0f
-private const val APP_VERSION = "0.1.3"
+private val APP_VERSION = BuildConfig.VERSION_NAME
 private const val TG_URL = "https://t.me/yardev_code"
+private const val RELEASES_API_URL = "https://api.github.com/repos/yardeff/FreeBuds-CaseSound/releases/latest"
+private const val RELEASES_PAGE_URL = "https://github.com/yardeff/FreeBuds-CaseSound/releases/latest"
+
+private sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val version: String, val url: String) : UpdateState
+    data object Failed : UpdateState
+}
+
+private fun parseVersionTuple(ver: String): Triple<Int, Int, Int> {
+    val clean = ver.trim().trimStart('v', 'V').substringBefore('-')
+    val parts = clean.split('.').map { it.toIntOrNull() ?: 0 }
+    return Triple(parts.getOrElse(0) { 0 }, parts.getOrElse(1) { 0 }, parts.getOrElse(2) { 0 })
+}
+
+private fun isNewerVersion(remote: String, local: String): Boolean {
+    val (r0, r1, r2) = parseVersionTuple(remote)
+    val (l0, l1, l2) = parseVersionTuple(local)
+    if (r0 != l0) return r0 > l0
+    if (r1 != l1) return r1 > l1
+    return r2 > l2
+}
+
+private suspend fun fetchLatestRelease(): UpdateState = withContext(Dispatchers.IO) {
+    try {
+        val conn = (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 5000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "FreeBuds-CaseSound/$APP_VERSION")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext UpdateState.Failed
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val tag = json.optString("tag_name", "").trimStart('v', 'V')
+            if (tag.isEmpty()) return@withContext UpdateState.Failed
+            val url = json.optString("html_url", RELEASES_PAGE_URL).ifBlank { RELEASES_PAGE_URL }
+            if (isNewerVersion(tag, APP_VERSION)) {
+                UpdateState.Available(tag, url)
+            } else {
+                UpdateState.UpToDate
+            }
+        } finally {
+            conn.disconnect()
+        }
+    } catch (_: Throwable) {
+        UpdateState.Failed
+    }
+}
 
 private enum class WizardStep {
     SelectAudio,
@@ -189,6 +251,14 @@ private fun FreeBudsCaseSoundApp() {
     var step by remember { mutableStateOf(WizardStep.SelectAudio) }
     var demoMode by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        updateState = fetchLatestRelease()
+    }
 
     // Audio state
     var audioHandle by remember { mutableLongStateOf(0L) }
@@ -232,8 +302,14 @@ private fun FreeBudsCaseSoundApp() {
             devices = emptyList()
             return
         }
-        devices = BluetoothCaseClient.listFreeBuds(context)
-        selectedIdx = 0
+        val prevMac = devices.getOrNull(selectedIdx)?.mac
+        val updated = BluetoothCaseClient.listFreeBuds(context)
+        devices = updated
+        selectedIdx = if (prevMac != null) {
+            updated.indexOfFirst { it.mac == prevMac }.coerceAtLeast(0)
+        } else {
+            0
+        }
     }
 
     DisposableEffect(Unit) {
@@ -291,6 +367,14 @@ private fun FreeBudsCaseSoundApp() {
         done = false
         progress = 0
         flashError = null
+    }
+
+    LaunchedEffect(step, demoMode) {
+        if (step != WizardStep.ConnectEarbuds) return@LaunchedEffect
+        while (isActive) {
+            refreshDevices()
+            delay(1500)
+        }
     }
 
     LaunchedEffect(step, demoMode, selectedIdx, devices) {
@@ -372,15 +456,27 @@ private fun FreeBudsCaseSoundApp() {
                     }
                 }
 
-                FilledTonalIconButton(
-                    onClick = { showSettings = true },
-                    enabled = !busy,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_settings),
-                        contentDescription = str.settingsTitle,
-                        tint = cs.onSecondaryContainer,
-                    )
+                Box {
+                    FilledTonalIconButton(
+                        onClick = { showSettings = true },
+                        enabled = !busy,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_settings),
+                            contentDescription = str.settingsTitle,
+                            tint = cs.onSecondaryContainer,
+                        )
+                    }
+                    if (updateState is UpdateState.Available) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary),
+                        )
+                    }
                 }
             }
 
@@ -568,7 +664,7 @@ private fun FreeBudsCaseSoundApp() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (step != WizardStep.SelectAudio) {
+                if (step != WizardStep.SelectAudio && !(step == WizardStep.Flash && done)) {
                     OutlinedButton(
                         onClick = {
                             step = when (step) {
@@ -604,15 +700,18 @@ private fun FreeBudsCaseSoundApp() {
                         Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
-                    WizardStep.ConnectEarbuds -> Button(
-                        onClick = { step = WizardStep.CheckInCase },
-                        enabled = devices.isNotEmpty() && (hasBtPerm || demoMode),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp),
-                    ) {
-                        Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    WizardStep.ConnectEarbuds -> {
+                        val selectedConnected = devices.getOrNull(selectedIdx)?.connected == true
+                        Button(
+                            onClick = { step = WizardStep.CheckInCase },
+                            enabled = (selectedConnected && hasBtPerm) || demoMode,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp),
+                        ) {
+                            Text(str.next, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
 
                     WizardStep.CheckInCase -> {
@@ -636,6 +735,23 @@ private fun FreeBudsCaseSoundApp() {
 
                     WizardStep.Flash -> {}
                 }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            FilledTonalButton(
+                onClick = { showInfo = true },
+                enabled = !busy,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text(
+                    text = str.infoButton,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -788,9 +904,61 @@ private fun FreeBudsCaseSoundApp() {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(str.versionLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
-                            Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                when (val u = updateState) {
+                                    UpdateState.Checking -> Text(
+                                        text = str.checkingUpdates,
+                                        color = cs.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                    )
+                                    is UpdateState.Available -> Text(
+                                        text = str.updateAvailable(u.version),
+                                        color = cs.primary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url)))
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                    UpdateState.UpToDate -> Text(
+                                        text = str.upToDate,
+                                        color = StatusGreen,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                updateDismissed = false
+                                                updateState = UpdateState.Checking
+                                                coroutineScope.launch { updateState = fetchLatestRelease() }
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                    UpdateState.Idle, UpdateState.Failed -> Text(
+                                        text = if (u is UpdateState.Failed) str.updateCheckFailed else str.checkUpdates,
+                                        color = if (u is UpdateState.Failed) StatusAmber else cs.primary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                updateDismissed = false
+                                                updateState = UpdateState.Checking
+                                                coroutineScope.launch { updateState = fetchLatestRelease() }
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
@@ -816,6 +984,108 @@ private fun FreeBudsCaseSoundApp() {
                 }
             }
         }
+    }
+
+    if (showInfo) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showInfo = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    text = str.infoTitle,
+                    color = cs.onSurface,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    str.infoItems.forEach { (title, body) ->
+                        Surface(
+                            color = cs.surfaceVariant,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = title,
+                                    color = cs.primary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = body,
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = { showInfo = false },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text(str.back, fontSize = 15.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+
+    val avail = updateState as? UpdateState.Available
+    if (avail != null && !updateDismissed) {
+        AlertDialog(
+            onDismissRequest = { updateDismissed = true },
+            title = {
+                Text(
+                    text = str.updateDialogTitle,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = str.updateDialogBody(avail.version),
+                    fontSize = 15.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        updateDismissed = true
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(avail.url)))
+                    },
+                    shape = CircleShape,
+                ) {
+                    Text(str.download)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { updateDismissed = true },
+                    shape = CircleShape,
+                ) {
+                    Text(str.later)
+                }
+            },
+        )
     }
 }
 
@@ -1260,6 +1530,20 @@ private fun StepConnectEarbuds(
                         Text(str.switchDevice, maxLines = 1)
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                color = cs.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = str.closeOtherAppsHint,
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
             }
         }
     }
