@@ -2,6 +2,7 @@
 
 mod bt;
 mod preview;
+mod strings;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -21,21 +22,26 @@ use freebuds_casesound_core::huawei::{
     EarbudsCaseStatus, flash_case_sound, monitor_earbuds_in_case,
 };
 use preview::AudioPreview;
+use strings::{AppLang, strings_for};
 
 // Material You (M3) Dark Palette
-const M3_SURFACE: Color32 = Color32::from_rgb(20, 18, 24);              // #141218
-const M3_SURFACE_CONTAINER: Color32 = Color32::from_rgb(33, 31, 38);    // #211F26
-const M3_SURFACE_HIGH: Color32 = Color32::from_rgb(43, 41, 48);         // #2B2930
-const M3_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(74, 68, 88);  // #4A4458
-const M3_ON_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(232, 222, 248); // #E8DEF8
-const M3_PRIMARY: Color32 = Color32::from_rgb(208, 188, 255);           // #D0BCFF
-const M3_ON_PRIMARY: Color32 = Color32::from_rgb(56, 30, 114);          // #381E72
-const M3_ON_SURFACE: Color32 = Color32::from_rgb(230, 224, 233);        // #E6E0E9
-const M3_ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(202, 196, 208);// #CAC4D0
-const M3_OUTLINE: Color32 = Color32::from_rgb(73, 69, 79);              // #49454F
+const M3_SURFACE: Color32 = Color32::from_rgb(20, 18, 24);
+const M3_SURFACE_CONTAINER: Color32 = Color32::from_rgb(33, 31, 38);
+const M3_SURFACE_HIGH: Color32 = Color32::from_rgb(43, 41, 48);
+const M3_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(74, 68, 88);
+const M3_ON_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(232, 222, 248);
+const M3_PRIMARY: Color32 = Color32::from_rgb(208, 188, 255);
+const M3_ON_PRIMARY: Color32 = Color32::from_rgb(56, 30, 114);
+const M3_TERTIARY: Color32 = Color32::from_rgb(239, 184, 200);
+const M3_ON_SURFACE: Color32 = Color32::from_rgb(230, 224, 233);
+const M3_ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(202, 196, 208);
+const M3_OUTLINE: Color32 = Color32::from_rgb(73, 69, 79);
 const M3_GREEN: Color32 = Color32::from_rgb(129, 212, 168);
 const M3_AMBER: Color32 = Color32::from_rgb(245, 197, 108);
 const M3_RED: Color32 = Color32::from_rgb(242, 184, 181);
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const TG_URL: &str = "https://t.me/yardev_code";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -65,6 +71,8 @@ enum MonitorEvent {
 struct App {
     step: Step,
     demo_mode: bool,
+    show_settings: bool,
+    lang: AppLang,
 
     devices: Vec<BtDevice>,
     selected_idx: usize,
@@ -92,7 +100,31 @@ struct App {
     monitor_handle: Option<JoinHandle<()>>,
 }
 
+fn setup_fonts(ctx: &egui::Context) {
+    let candidates = [
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "sys_sans".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(vec) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                vec.insert(0, "sys_sans".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
 fn apply_m3_theme(ctx: &egui::Context) {
+    setup_fonts(ctx);
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = M3_SURFACE;
     visuals.panel_fill = M3_SURFACE;
@@ -163,6 +195,8 @@ impl App {
         let mut app = Self {
             step: Step::SelectAudio,
             demo_mode,
+            show_settings: false,
+            lang: AppLang::System,
             devices: Vec::new(),
             selected_idx: 0,
             file_path: None,
@@ -326,7 +360,6 @@ impl App {
                         Ok(()) => {
                             self.progress = 100;
                             self.done = true;
-                            self.status = "Done! Close and open the case to hear it.".to_string();
                             self.status_error = false;
                         }
                         Err(e) => {
@@ -398,7 +431,9 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if self.step == Step::SelectAudio {
+        let str = strings_for(self.lang);
+
+        if self.step == Step::SelectAudio && !self.show_settings {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if let Some(f) = dropped.first() {
                 if let Some(path) = &f.path {
@@ -416,7 +451,7 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::same(20)),
             )
             .show(ctx, |ui| {
-                // Custom dark titlebar (draggable) + step dots + window controls
+                // Custom dark titlebar (draggable) + Settings gear + window controls
                 let title_h = 30.0_f32;
                 let (title_rect, title_resp) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), title_h),
@@ -435,7 +470,7 @@ impl eframe::App for App {
                     M3_ON_SURFACE,
                 );
 
-                // Close button (vector X) on far right
+                // Close button (vector X)
                 let close_rect = egui::Rect::from_center_size(
                     egui::pos2(title_rect.right() - 14.0, title_rect.center().y),
                     Vec2::new(26.0, 26.0),
@@ -471,9 +506,32 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
 
-                // Step dots to the left of window controls
+                // Settings gear button
+                let gear_rect = egui::Rect::from_center_size(
+                    egui::pos2(title_rect.right() - 74.0, title_rect.center().y),
+                    Vec2::new(26.0, 26.0),
+                );
+                let gear_resp = ui.interact(gear_rect, ui.id().with("win_settings"), Sense::click());
+                if gear_resp.hovered() || self.show_settings {
+                    ui.painter().circle_filled(gear_rect.center(), 13.0, M3_SURFACE_HIGH);
+                }
+                let gc = gear_rect.center();
+                let gear_col = if self.show_settings { M3_PRIMARY } else { M3_ON_SURFACE_VARIANT };
+                ui.painter().circle_stroke(gc, 5.2, Stroke::new(1.6_f32, gear_col));
+                ui.painter().circle_stroke(gc, 2.0, Stroke::new(1.4_f32, gear_col));
+                for i in 0..8 {
+                    let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let p1 = gc + Vec2::new(ang.cos() * 4.8, ang.sin() * 4.8);
+                    let p2 = gc + Vec2::new(ang.cos() * 7.6, ang.sin() * 7.6);
+                    ui.painter().line_segment([p1, p2], Stroke::new(1.8_f32, gear_col));
+                }
+                if gear_resp.clicked() && !self.busy {
+                    self.show_settings = !self.show_settings;
+                }
+
+                // Step dots
                 let cur = self.step as usize;
-                let mut dot_right = title_rect.right() - 74.0;
+                let mut dot_right = title_rect.right() - 98.0;
                 for idx in (0..4).rev() {
                     let active = idx == cur;
                     let passed = idx < cur;
@@ -493,37 +551,22 @@ impl eframe::App for App {
                     dot_right -= w + 6.0;
                 }
 
-                // Small Demo mode toggle pill to the left of step dots
-                let demo_rect = egui::Rect::from_min_size(
-                    egui::pos2(dot_right - 56.0, title_rect.center().y - 11.0),
-                    Vec2::new(50.0, 22.0),
-                );
-                let demo_resp = ui.interact(demo_rect, ui.id().with("demo_toggle"), Sense::click());
-                let demo_bg = if self.demo_mode {
-                    M3_PRIMARY
-                } else if demo_resp.hovered() {
-                    M3_SECONDARY_CONTAINER
-                } else {
-                    M3_SURFACE_HIGH
-                };
-                let demo_fg = if self.demo_mode { M3_ON_PRIMARY } else { M3_ON_SURFACE_VARIANT };
-                ui.painter().rect_filled(demo_rect, CornerRadius::same(11), demo_bg);
-                ui.painter().text(
-                    demo_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "DEMO",
-                    FontId::proportional(10.5),
-                    demo_fg,
-                );
-                if demo_resp.clicked() && !self.busy {
-                    self.demo_mode = !self.demo_mode;
-                    self.refresh_devices();
-                    if self.step == Step::CheckInCase {
-                        self.start_monitor();
-                    }
+                if self.demo_mode {
+                    let demo_rect = egui::Rect::from_min_size(
+                        egui::pos2(dot_right - 48.0, title_rect.center().y - 10.0),
+                        Vec2::new(44.0, 20.0),
+                    );
+                    ui.painter().rect_filled(demo_rect, CornerRadius::same(10), M3_SECONDARY_CONTAINER);
+                    ui.painter().text(
+                        demo_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "DEMO",
+                        FontId::proportional(10.0),
+                        M3_PRIMARY,
+                    );
                 }
 
-                ui.add_space(16.0);
+                ui.add_space(14.0);
 
                 // Smooth slide animation between steps
                 let anim_step = ctx.animate_value_with_time(
@@ -533,8 +576,7 @@ impl eframe::App for App {
                 );
                 let slide_dx = (self.step as usize as f32 - anim_step) * 32.0;
 
-                // Main single-step card filling the window
-                let card_h = ui.available_height() - 58.0;
+                let card_h = ui.available_height() - 56.0;
                 let card_w = ui.available_width();
                 let card_rect = egui::Rect::from_min_size(
                     ui.cursor().min + Vec2::new(slide_dx, 0.0),
@@ -558,7 +600,7 @@ impl eframe::App for App {
                         match self.step {
                             Step::SelectAudio => {
                                 ui.label(
-                                    RichText::new("Choose your sound")
+                                    RichText::new(str.choose_sound)
                                         .font(FontId::proportional(18.0))
                                         .strong()
                                         .color(M3_ON_SURFACE),
@@ -610,7 +652,6 @@ impl eframe::App for App {
 
                                     ui.add_space(8.0);
 
-                                    // Interactive Material You Waveform Range Trimmer
                                     let wave_w = ui.available_width();
                                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(wave_w, 108.0), Sense::click_and_drag());
                                     let inner = rect.shrink2(Vec2::new(10.0, 12.0));
@@ -634,72 +675,72 @@ impl eframe::App for App {
                                     let sel_right = sec_to_x(end_sec).max(sel_left + 8.0);
                                     let handle_hit = 10.0_f32;
 
-                                    if let Some(pos) = ctx.pointer_hover_pos() {
-                                        if rect.contains(pos) {
-                                            if (pos.x - sel_left).abs() <= handle_hit
-                                                || (pos.x - sel_right).abs() <= handle_hit
-                                            {
-                                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                                            } else if pos.x > sel_left && pos.x < sel_right {
-                                                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                    if !self.show_settings {
+                                        if let Some(pos) = ctx.pointer_hover_pos() {
+                                            if rect.contains(pos) {
+                                                if (pos.x - sel_left).abs() <= handle_hit
+                                                    || (pos.x - sel_right).abs() <= handle_hit
+                                                {
+                                                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                                } else if pos.x > sel_left && pos.x < sel_right {
+                                                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                                }
                                             }
                                         }
-                                    }
 
-                                    if resp.drag_started() {
-                                        if let Some(pos) = resp.interact_pointer_pos() {
-                                            if (pos.x - sel_left).abs() <= handle_hit {
-                                                self.drag_mode = Some(DragMode::Left);
-                                            } else if (pos.x - sel_right).abs() <= handle_hit {
-                                                self.drag_mode = Some(DragMode::Right);
-                                            } else if pos.x > sel_left && pos.x < sel_right {
-                                                let click_sec = x_to_sec(pos.x);
-                                                self.drag_mode = Some(DragMode::Move {
-                                                    anchor_offset_sec: click_sec - self.start_sec,
-                                                });
-                                            } else {
-                                                // Click outside selection: jump selection center/start there
-                                                let click_sec = x_to_sec(pos.x);
-                                                let max_s = (total - self.duration_sec).max(0.0);
-                                                self.start_sec = (click_sec - self.duration_sec * 0.5).clamp(0.0, max_s);
-                                                self.drag_mode = Some(DragMode::Move {
-                                                    anchor_offset_sec: click_sec - self.start_sec,
-                                                });
-                                            }
-                                        }
-                                    }
-
-                                    if resp.dragged() {
-                                        if let (Some(mode), Some(pos)) = (self.drag_mode, resp.interact_pointer_pos()) {
-                                            let t = x_to_sec(pos.x);
-                                            match mode {
-                                                DragMode::Left => {
-                                                    let cur_end = (self.start_sec + self.duration_sec).min(total);
-                                                    let min_s = (cur_end - MAX_CLIP_SECS).max(0.0);
-                                                    let max_s = (cur_end - 0.1).max(0.0);
-                                                    let new_s = t.clamp(min_s, max_s);
-                                                    self.start_sec = new_s;
-                                                    self.duration_sec = (cur_end - new_s).clamp(0.1, MAX_CLIP_SECS);
-                                                }
-                                                DragMode::Right => {
-                                                    let min_e = (self.start_sec + 0.1).min(total);
-                                                    let max_e = (self.start_sec + MAX_CLIP_SECS).min(total);
-                                                    let new_e = t.clamp(min_e, max_e);
-                                                    self.duration_sec = (new_e - self.start_sec).clamp(0.1, MAX_CLIP_SECS);
-                                                }
-                                                DragMode::Move { anchor_offset_sec } => {
+                                        if resp.drag_started() {
+                                            if let Some(pos) = resp.interact_pointer_pos() {
+                                                if (pos.x - sel_left).abs() <= handle_hit {
+                                                    self.drag_mode = Some(DragMode::Left);
+                                                } else if (pos.x - sel_right).abs() <= handle_hit {
+                                                    self.drag_mode = Some(DragMode::Right);
+                                                } else if pos.x > sel_left && pos.x < sel_right {
+                                                    let click_sec = x_to_sec(pos.x);
+                                                    self.drag_mode = Some(DragMode::Move {
+                                                        anchor_offset_sec: click_sec - self.start_sec,
+                                                    });
+                                                } else {
+                                                    let click_sec = x_to_sec(pos.x);
                                                     let max_s = (total - self.duration_sec).max(0.0);
-                                                    self.start_sec = (t - anchor_offset_sec).clamp(0.0, max_s);
+                                                    self.start_sec = (click_sec - self.duration_sec * 0.5).clamp(0.0, max_s);
+                                                    self.drag_mode = Some(DragMode::Move {
+                                                        anchor_offset_sec: click_sec - self.start_sec,
+                                                    });
                                                 }
                                             }
                                         }
+
+                                        if resp.dragged() {
+                                            if let (Some(mode), Some(pos)) = (self.drag_mode, resp.interact_pointer_pos()) {
+                                                let t = x_to_sec(pos.x);
+                                                match mode {
+                                                    DragMode::Left => {
+                                                        let cur_end = (self.start_sec + self.duration_sec).min(total);
+                                                        let min_s = (cur_end - MAX_CLIP_SECS).max(0.0);
+                                                        let max_s = (cur_end - 0.1).max(0.0);
+                                                        let new_s = t.clamp(min_s, max_s);
+                                                        self.start_sec = new_s;
+                                                        self.duration_sec = (cur_end - new_s).clamp(0.1, MAX_CLIP_SECS);
+                                                    }
+                                                    DragMode::Right => {
+                                                        let min_e = (self.start_sec + 0.1).min(total);
+                                                        let max_e = (self.start_sec + MAX_CLIP_SECS).min(total);
+                                                        let new_e = t.clamp(min_e, max_e);
+                                                        self.duration_sec = (new_e - self.start_sec).clamp(0.1, MAX_CLIP_SECS);
+                                                    }
+                                                    DragMode::Move { anchor_offset_sec } => {
+                                                        let max_s = (total - self.duration_sec).max(0.0);
+                                                        self.start_sec = (t - anchor_offset_sec).clamp(0.0, max_s);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if resp.drag_stopped() {
+                                            self.drag_mode = None;
+                                        }
                                     }
 
-                                    if resp.drag_stopped() {
-                                        self.drag_mode = None;
-                                    }
-
-                                    // Draw waveform background + full track bars + selection window + handles
                                     let wp = ui.painter_at(rect);
                                     wp.rect_filled(rect, CornerRadius::same(16), M3_SURFACE);
 
@@ -742,7 +783,6 @@ impl eframe::App for App {
                                         }
                                     }
 
-                                    // Selection overlay & border
                                     let sel_rect = egui::Rect::from_min_max(
                                         egui::pos2(sel_left, rect.top() + 4.0),
                                         egui::pos2(sel_right, rect.bottom() - 4.0),
@@ -759,7 +799,6 @@ impl eframe::App for App {
                                         egui::StrokeKind::Inside,
                                     );
 
-                                    // Left & Right pill handles
                                     for hx in [sel_left, sel_right] {
                                         let h_rect = egui::Rect::from_center_size(
                                             egui::pos2(hx, rect.center().y),
@@ -777,7 +816,6 @@ impl eframe::App for App {
 
                                     ui.add_space(8.0);
 
-                                    // Clean time readout (no ugly white sliders!)
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!("{:.2}s  -  {:.2}s", self.start_sec, end_sec))
@@ -786,7 +824,7 @@ impl eframe::App for App {
                                         );
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             ui.label(
-                                                RichText::new("Drag edges to trim, drag box to move")
+                                                RichText::new(str.drag_to_trim)
                                                     .font(FontId::proportional(12.0))
                                                     .color(M3_ON_SURFACE_VARIANT),
                                             );
@@ -795,13 +833,13 @@ impl eframe::App for App {
 
                                     ui.add_space(12.0);
                                     ui.horizontal(|ui| {
-                                        if m3_pill_button(ui, "Preview", Vec2::new(104.0, 38.0), false, true).clicked() {
+                                        if m3_pill_button(ui, str.preview, Vec2::new(104.0, 38.0), false, true).clicked() {
                                             self.preview.play(pcm_i16, TARGET_SAMPLE_RATE);
                                         }
-                                        if m3_pill_button(ui, "Stop", Vec2::new(82.0, 38.0), false, true).clicked() {
+                                        if m3_pill_button(ui, str.stop, Vec2::new(82.0, 38.0), false, true).clicked() {
                                             self.preview.stop();
                                         }
-                                        if m3_pill_button(ui, "Change file", Vec2::new(116.0, 38.0), false, true).clicked() {
+                                        if m3_pill_button(ui, str.change_file, Vec2::new(124.0, 38.0), false, true).clicked() {
                                             want_pick = true;
                                         }
                                     });
@@ -814,14 +852,14 @@ impl eframe::App for App {
                                     p.text(
                                         drop_rect.center() - Vec2::new(0.0, 10.0),
                                         egui::Align2::CENTER_CENTER,
-                                        "Drop audio file here",
+                                        str.drop_audio_here,
                                         FontId::proportional(16.0),
                                         M3_ON_SURFACE,
                                     );
                                     p.text(
                                         drop_rect.center() + Vec2::new(0.0, 14.0),
                                         egui::Align2::CENTER_CENTER,
-                                        "or click to browse (MP3, WAV, OGG, FLAC, M4A)",
+                                        str.supported_formats,
                                         FontId::proportional(12.5),
                                         M3_ON_SURFACE_VARIANT,
                                     );
@@ -836,7 +874,7 @@ impl eframe::App for App {
 
                             Step::ConnectEarbuds => {
                                 ui.label(
-                                    RichText::new("Connect your earbuds")
+                                    RichText::new(str.connect_title)
                                         .font(FontId::proportional(18.0))
                                         .strong()
                                         .color(M3_ON_SURFACE),
@@ -877,13 +915,13 @@ impl eframe::App for App {
                                     ui.add_space(12.0);
                                     if !dev.connected {
                                         ui.label(
-                                            RichText::new("Open the charging case with both earbuds inside, then click Refresh.")
+                                            RichText::new(str.open_case_connect)
                                                 .font(FontId::proportional(13.0))
                                                 .color(M3_AMBER),
                                         );
                                     } else {
                                         ui.label(
-                                            RichText::new("Bluetooth SPP link is ready. Click Next to continue.")
+                                            RichText::new(str.connected_ready)
                                                 .font(FontId::proportional(13.0))
                                                 .color(M3_ON_SURFACE_VARIANT),
                                         );
@@ -895,14 +933,14 @@ impl eframe::App for App {
                                         .inner_margin(egui::Margin::same(18))
                                         .show(ui, |ui| {
                                             ui.label(
-                                                RichText::new("No FreeBuds found")
+                                                RichText::new(str.no_freebuds)
                                                     .font(FontId::proportional(16.0))
                                                     .strong()
                                                     .color(M3_AMBER),
                                             );
                                             ui.add_space(4.0);
                                             ui.label(
-                                                RichText::new("Pair your earbuds in Windows Bluetooth settings, then click Refresh.")
+                                                RichText::new(str.pair_first)
                                                     .font(FontId::proportional(13.0))
                                                     .color(M3_ON_SURFACE_VARIANT),
                                             );
@@ -911,11 +949,11 @@ impl eframe::App for App {
 
                                 ui.add_space(18.0);
                                 ui.horizontal(|ui| {
-                                    if m3_pill_button(ui, "Refresh", Vec2::new(110.0, 38.0), false, true).clicked() {
+                                    if m3_pill_button(ui, str.refresh, Vec2::new(110.0, 38.0), false, true).clicked() {
                                         self.refresh_devices();
                                     }
                                     if self.devices.len() > 1 {
-                                        if m3_pill_button(ui, "Switch device", Vec2::new(130.0, 38.0), false, true).clicked() {
+                                        if m3_pill_button(ui, str.switch_device, Vec2::new(130.0, 38.0), false, true).clicked() {
                                             self.selected_idx = (self.selected_idx + 1) % self.devices.len();
                                         }
                                     }
@@ -924,10 +962,10 @@ impl eframe::App for App {
 
                             Step::CheckInCase => {
                                 if self.monitor_rx.is_some() {
-                                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                                    ctx.request_repaint_after(Duration::from_millis(250));
                                 }
                                 ui.label(
-                                    RichText::new("Place both earbuds in case")
+                                    RichText::new(str.check_case_title)
                                         .font(FontId::proportional(18.0))
                                         .strong()
                                         .color(M3_ON_SURFACE),
@@ -939,7 +977,11 @@ impl eframe::App for App {
                                 let mut toggle_right = false;
 
                                 ui.columns(2, |cols| {
-                                    for (idx, (side_name, side_char)) in [("Left Earbud", "L"), ("Right Earbud", "R")].into_iter().enumerate() {
+                                    for (idx, (side_name, side_char)) in
+                                        [(str.left_earbud, "L"), (str.right_earbud, "R")]
+                                            .into_iter()
+                                            .enumerate()
+                                    {
                                         let in_case = st.map(|s| if idx == 0 { s.left_in_case } else { s.right_in_case });
                                         let pct = st.map(|s| if idx == 0 { s.left_pct } else { s.right_pct });
 
@@ -949,21 +991,21 @@ impl eframe::App for App {
                                                 M3_GREEN,
                                                 Color32::from_rgb(28, 62, 46),
                                                 M3_GREEN,
-                                                format!("In case  ({}%)", pct.unwrap_or(100)),
+                                                format!("{} ({}%)", str.in_case, pct.unwrap_or(100)),
                                             ),
                                             Some(false) => (
                                                 Color32::from_rgb(44, 24, 28),
                                                 M3_RED,
                                                 Color32::from_rgb(74, 34, 38),
                                                 M3_RED,
-                                                "Put back in case!".to_string(),
+                                                str.put_back.to_string(),
                                             ),
                                             None => (
                                                 M3_SURFACE,
                                                 M3_OUTLINE,
                                                 M3_SURFACE_HIGH,
                                                 M3_ON_SURFACE_VARIANT,
-                                                "Checking...".to_string(),
+                                                str.checking.to_string(),
                                             ),
                                         };
 
@@ -1020,119 +1062,150 @@ impl eframe::App for App {
                                 if let Some(s) = st {
                                     if s.left_in_case && s.right_in_case {
                                         let msg = if self.demo_mode {
-                                            "Both earbuds are inside. (Click L or R card to test)"
+                                            str.both_inside_demo
                                         } else {
-                                            "Both earbuds are inside the open case. Click Next to flash!"
+                                            str.both_inside_ready
                                         };
                                         ui.label(RichText::new(msg).font(FontId::proportional(13.0)).color(M3_GREEN));
                                     } else if !s.left_in_case && !s.right_in_case {
-                                        ui.label(RichText::new("Put both earbuds back into the open case.").font(FontId::proportional(13.0)).color(M3_RED));
+                                        ui.label(RichText::new(str.put_both_back).font(FontId::proportional(13.0)).color(M3_RED));
                                     } else if !s.left_in_case {
-                                        ui.label(RichText::new("Left earbud removed — put it back into the case!").font(FontId::proportional(13.0)).color(M3_RED));
+                                        ui.label(RichText::new(str.put_left_back).font(FontId::proportional(13.0)).color(M3_RED));
                                     } else {
-                                        ui.label(RichText::new("Right earbud removed — put it back into the case!").font(FontId::proportional(13.0)).color(M3_RED));
+                                        ui.label(RichText::new(str.put_right_back).font(FontId::proportional(13.0)).color(M3_RED));
                                     }
                                 } else if let Some(err) = &self.monitor_error {
-                                    ui.label(RichText::new(format!("Waiting for case... ({err})")).font(FontId::proportional(12.5)).color(M3_AMBER));
+                                    ui.label(RichText::new(format!("Waiting... ({err})")).font(FontId::proportional(12.5)).color(M3_AMBER));
+                                } else {
+                                    ui.label(RichText::new(str.checking_case).font(FontId::proportional(13.0)).color(M3_AMBER));
                                 }
                             }
 
                             Step::Flash => {
                                 let t = ctx.input(|i| i.time);
-                                if self.busy {
-                                    ctx.request_repaint();
-                                }
+                                ctx.request_repaint_after(Duration::from_millis(if self.busy { 16 } else { 33 }));
+
+                                let smooth_progress = ctx.animate_value_with_time(
+                                    egui::Id::new("flash_ring_progress"),
+                                    self.progress as f32 / 100.0,
+                                    0.18,
+                                );
 
                                 let stage_w = ui.available_width();
-                                let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(stage_w, 156.0), Sense::hover());
+                                let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(stage_w, 178.0), Sense::hover());
                                 let sp = ui.painter_at(stage_rect);
                                 let center = stage_rect.center();
-                                let radius = 44.0_f32;
+                                let base_r = 52.0_f32;
 
-                                // Track ring
-                                sp.circle_stroke(center, radius, Stroke::new(4.0_f32, M3_SURFACE_HIGH));
+                                // Expanding soundwave ripples
+                                if self.busy || !self.done {
+                                    let wave_col = if self.status_error { M3_RED } else { M3_PRIMARY };
+                                    let speed = if self.busy { 0.85 } else { 0.4 };
+                                    for offset in [0.0_f64, 0.5_f64] {
+                                        let p = ((t * speed + offset) % 1.0) as f32;
+                                        let r = base_r + 8.0 + p * 28.0;
+                                        let alpha = ((1.0 - p) * (if self.busy { 95.0 } else { 40.0 })) as u8;
+                                        sp.circle_stroke(
+                                            center,
+                                            r,
+                                            Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(wave_col.r(), wave_col.g(), wave_col.b(), alpha)),
+                                        );
+                                    }
+                                } else {
+                                    sp.circle_filled(
+                                        center,
+                                        base_r + 22.0,
+                                        Color32::from_rgba_unmultiplied(129, 212, 168, 30),
+                                    );
+                                }
+
+                                // Inner disc & track ring
+                                sp.circle_filled(center, base_r, M3_SURFACE);
+                                sp.circle_stroke(center, base_r, Stroke::new(5.0_f32, M3_SURFACE_HIGH));
 
                                 if self.done {
-                                    // Completed green ring + clean checkmark
-                                    sp.circle_stroke(center, radius, Stroke::new(4.0_f32, M3_GREEN));
+                                    sp.circle_stroke(center, base_r, Stroke::new(5.0_f32, M3_GREEN));
                                     sp.line_segment(
-                                        [center + Vec2::new(-14.0, 2.0), center + Vec2::new(-4.0, 12.0)],
-                                        Stroke::new(3.2_f32, M3_GREEN),
+                                        [center + Vec2::new(-16.0, 2.0), center + Vec2::new(-4.0, 14.0)],
+                                        Stroke::new(3.8_f32, M3_GREEN),
                                     );
                                     sp.line_segment(
-                                        [center + Vec2::new(-4.0, 12.0), center + Vec2::new(15.0, -9.0)],
-                                        Stroke::new(3.2_f32, M3_GREEN),
+                                        [center + Vec2::new(-4.0, 14.0), center + Vec2::new(18.0, -11.0)],
+                                        Stroke::new(3.8_f32, M3_GREEN),
                                     );
                                 } else {
-                                    // Progress arc when flashing
-                                    if self.busy && self.progress > 0 {
-                                        let frac = (self.progress as f32 / 100.0).clamp(0.0, 1.0);
-                                        let steps = (frac * 64.0).ceil() as usize;
+                                    if self.busy && smooth_progress > 0.01 {
+                                        let steps = (smooth_progress * 72.0).ceil() as usize;
                                         let mut arc_pts = Vec::with_capacity(steps + 1);
                                         for i in 0..=steps {
                                             let a = -std::f32::consts::FRAC_PI_2
-                                                + (i as f32 / steps.max(1) as f32) * frac * std::f32::consts::TAU;
-                                            arc_pts.push(center + Vec2::new(a.cos() * radius, a.sin() * radius));
+                                                + (i as f32 / steps.max(1) as f32) * smooth_progress * std::f32::consts::TAU;
+                                            arc_pts.push(center + Vec2::new(a.cos() * base_r, a.sin() * base_r));
                                         }
                                         if arc_pts.len() >= 2 {
-                                            sp.add(egui::Shape::line(arc_pts, Stroke::new(4.0_f32, M3_PRIMARY)));
+                                            sp.add(egui::Shape::line(arc_pts, Stroke::new(5.0_f32, M3_PRIMARY)));
                                         }
+                                        // Highlight dot at arc head
+                                        let head_a = -std::f32::consts::FRAC_PI_2 + smooth_progress * std::f32::consts::TAU;
+                                        sp.circle_filled(
+                                            center + Vec2::new(head_a.cos() * base_r, head_a.sin() * base_r),
+                                            4.0,
+                                            M3_TERTIARY,
+                                        );
                                     }
 
-                                    // Clean minimalist upload arrow (↑) smoothly gliding upward while flashing
-                                    let arrow_col = if self.status_error { M3_RED } else { M3_PRIMARY };
-                                    let offset_y = if self.busy {
-                                        let phase = ((t * 1.4) % 1.0) as f32;
-                                        // Smoothly rises up from +6 to -8 and fades back
-                                        6.0 - phase * 14.0
+                                    if self.busy {
+                                        sp.text(
+                                            center,
+                                            egui::Align2::CENTER_CENTER,
+                                            format!("{}%", self.progress),
+                                            FontId::proportional(22.0),
+                                            M3_PRIMARY,
+                                        );
                                     } else {
-                                        0.0
-                                    };
-                                    let ac = center + Vec2::new(0.0, offset_y);
-                                    // Shaft
-                                    sp.line_segment(
-                                        [ac + Vec2::new(0.0, 13.0), ac + Vec2::new(0.0, -12.0)],
-                                        Stroke::new(2.8_f32, arrow_col),
-                                    );
-                                    // Arrowhead
-                                    sp.line_segment(
-                                        [ac + Vec2::new(-10.0, -2.0), ac + Vec2::new(0.0, -13.0)],
-                                        Stroke::new(2.8_f32, arrow_col),
-                                    );
-                                    sp.line_segment(
-                                        [ac + Vec2::new(10.0, -2.0), ac + Vec2::new(0.0, -13.0)],
-                                        Stroke::new(2.8_f32, arrow_col),
-                                    );
+                                        let arrow_col = if self.status_error { M3_RED } else { M3_PRIMARY };
+                                        sp.line_segment(
+                                            [center + Vec2::new(0.0, 14.0), center + Vec2::new(0.0, -13.0)],
+                                            Stroke::new(3.0_f32, arrow_col),
+                                        );
+                                        sp.line_segment(
+                                            [center + Vec2::new(-10.0, -2.0), center + Vec2::new(0.0, -14.0)],
+                                            Stroke::new(3.0_f32, arrow_col),
+                                        );
+                                        sp.line_segment(
+                                            [center + Vec2::new(10.0, -2.0), center + Vec2::new(0.0, -14.0)],
+                                            Stroke::new(3.0_f32, arrow_col),
+                                        );
+                                    }
                                 }
 
-                                ui.add_space(6.0);
+                                ui.add_space(4.0);
 
                                 ui.vertical_centered(|ui| {
                                     if self.status_error {
                                         ui.label(RichText::new(&self.status).font(FontId::proportional(13.0)).color(M3_RED));
                                     } else if self.done {
                                         ui.label(
-                                            RichText::new("Done! Close & open the case to hear it")
+                                            RichText::new(str.flash_done)
                                                 .font(FontId::proportional(15.0))
                                                 .strong()
                                                 .color(M3_GREEN),
                                         );
                                     } else if self.busy {
                                         ui.label(
-                                            RichText::new(format!("{}%", self.progress))
-                                                .font(FontId::proportional(18.0))
-                                                .strong()
-                                                .color(M3_PRIMARY),
+                                            RichText::new(str.flash_uploading)
+                                                .font(FontId::proportional(13.5))
+                                                .color(M3_ON_SURFACE_VARIANT),
                                         );
                                     } else {
                                         ui.label(
-                                            RichText::new("Ready to flash")
+                                            RichText::new(str.flash_ready)
                                                 .font(FontId::proportional(14.0))
                                                 .color(M3_ON_SURFACE_VARIANT),
                                         );
                                     }
 
-                                    ui.add_space(14.0);
+                                    ui.add_space(12.0);
 
                                     let selected_mac = self.devices.get(self.selected_idx).map(|d| d.mac.clone());
                                     let can_flash = !self.busy
@@ -1140,14 +1213,14 @@ impl eframe::App for App {
                                         && selected_mac.is_some();
 
                                     if self.done && !self.busy {
-                                        if m3_pill_button(ui, "Flash another", Vec2::new(170.0, 42.0), true, true).clicked() {
+                                        if m3_pill_button(ui, str.flash_another, Vec2::new(190.0, 42.0), true, true).clicked() {
                                             self.step = Step::SelectAudio;
                                             self.done = false;
                                             self.progress = 0;
                                             self.status.clear();
                                         }
                                     } else if !self.busy {
-                                        if m3_pill_button(ui, "Flash", Vec2::new(160.0, 42.0), true, can_flash).clicked() {
+                                        if m3_pill_button(ui, str.flash_btn, Vec2::new(170.0, 42.0), true, can_flash).clicked() {
                                             self.preview.stop();
                                             if let (Some(audio), Some(mac)) = (&self.loaded_audio, selected_mac) {
                                                 let (_, pcm_bytes) = process_clip(audio, self.start_sec, self.duration_sec, true, 0.0);
@@ -1161,11 +1234,9 @@ impl eframe::App for App {
                                                 let demo = self.demo_mode;
                                                 thread::spawn(move || {
                                                     let res = if demo {
-                                                        let _ = tx.send(WorkerEvent::Progress(5, "Connecting...".to_string()));
-                                                        thread::sleep(std::time::Duration::from_millis(300));
-                                                        for pct in (15..=100).step_by(5) {
+                                                        for pct in (4..=100).step_by(4) {
                                                             let _ = tx.send(WorkerEvent::Progress(pct, format!("Uploading... {pct}%")));
-                                                            thread::sleep(std::time::Duration::from_millis(90));
+                                                            thread::sleep(Duration::from_millis(75));
                                                         }
                                                         Ok(())
                                                     } else {
@@ -1199,7 +1270,7 @@ impl eframe::App for App {
                 // Bottom navigation bar
                 ui.horizontal(|ui| {
                     if self.step != Step::SelectAudio {
-                        if m3_pill_button(ui, "Back", Vec2::new(100.0, 38.0), false, !self.busy).clicked() {
+                        if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, !self.busy && !self.show_settings).clicked() {
                             if self.step == Step::CheckInCase {
                                 self.stop_monitor();
                             }
@@ -1218,16 +1289,16 @@ impl eframe::App for App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         match self.step {
                             Step::SelectAudio => {
-                                let can_next = self.loaded_audio.is_some();
-                                if m3_pill_button(ui, "Next", Vec2::new(120.0, 40.0), true, can_next).clicked() {
+                                let can_next = self.loaded_audio.is_some() && !self.show_settings;
+                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
                                     self.preview.stop();
                                     self.refresh_devices();
                                     self.step = Step::ConnectEarbuds;
                                 }
                             }
                             Step::ConnectEarbuds => {
-                                let can_next = !self.devices.is_empty();
-                                if m3_pill_button(ui, "Next", Vec2::new(120.0, 40.0), true, can_next).clicked() {
+                                let can_next = !self.devices.is_empty() && !self.show_settings;
+                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
                                     self.case_status = None;
                                     self.monitor_error = None;
                                     self.step = Step::CheckInCase;
@@ -1238,8 +1309,9 @@ impl eframe::App for App {
                                 let both_in_case = self
                                     .case_status
                                     .map(|s| s.left_in_case && s.right_in_case)
-                                    .unwrap_or(false);
-                                if m3_pill_button(ui, "Next", Vec2::new(120.0, 40.0), true, both_in_case).clicked() {
+                                    .unwrap_or(false)
+                                    && !self.show_settings;
+                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, both_in_case).clicked() {
                                     self.stop_monitor();
                                     self.done = false;
                                     self.progress = 0;
@@ -1252,6 +1324,108 @@ impl eframe::App for App {
                         }
                     });
                 });
+
+                // Settings Modal Overlay
+                if self.show_settings {
+                    let screen = ui.max_rect();
+                    ui.painter().rect_filled(
+                        screen,
+                        CornerRadius::same(14),
+                        Color32::from_rgba_unmultiplied(10, 9, 14, 195),
+                    );
+                    let modal_w = 370.0_f32;
+                    let modal_h = 335.0_f32;
+                    let modal_rect = egui::Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
+                    let mut modal_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(modal_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    egui::Frame::new()
+                        .fill(M3_SURFACE_CONTAINER)
+                        .stroke(Stroke::new(1.0_f32, M3_OUTLINE))
+                        .corner_radius(CornerRadius::same(22))
+                        .inner_margin(egui::Margin::same(18))
+                        .show(&mut modal_ui, |ui| {
+                            ui.set_width(modal_w - 36.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(str.settings)
+                                        .font(FontId::proportional(18.0))
+                                        .strong()
+                                        .color(M3_ON_SURFACE),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if m3_pill_button(ui, str.close, Vec2::new(76.0, 28.0), false, true).clicked() {
+                                        self.show_settings = false;
+                                    }
+                                });
+                            });
+
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(str.language).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                            ui.horizontal(|ui| {
+                                for (lang_opt, lbl) in [
+                                    (AppLang::System, str.lang_auto),
+                                    (AppLang::En, str.lang_en),
+                                    (AppLang::Ru, str.lang_ru),
+                                ] {
+                                    if m3_pill_button(ui, lbl, Vec2::new(102.0, 30.0), self.lang == lang_opt, true).clicked() {
+                                        self.lang = lang_opt;
+                                    }
+                                }
+                            });
+
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(M3_SURFACE)
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(str.demo_mode).font(FontId::proportional(13.5)).strong().color(M3_ON_SURFACE));
+                                            ui.label(RichText::new(str.demo_desc).font(FontId::proportional(11.5)).color(M3_ON_SURFACE_VARIANT));
+                                        });
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let lbl = if self.demo_mode { "ON" } else { "OFF" };
+                                            if m3_pill_button(ui, lbl, Vec2::new(62.0, 28.0), self.demo_mode, true).clicked() {
+                                                self.demo_mode = !self.demo_mode;
+                                                self.refresh_devices();
+                                                if self.step == Step::CheckInCase {
+                                                    self.start_monitor();
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(M3_SURFACE)
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                    ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(str.version).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.0)).color(M3_ON_SURFACE));
+                                        });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(str.telegram).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.add(egui::Label::new(RichText::new("@yardev_code").font(FontId::proportional(12.5)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
+                                                ctx.open_url(egui::OpenUrl::new_tab(TG_URL));
+                                            }
+                                        });
+                                    });
+                                });
+                        });
+                }
             });
     }
 }
