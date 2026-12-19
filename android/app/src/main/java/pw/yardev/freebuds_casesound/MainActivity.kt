@@ -767,14 +767,24 @@ private fun FreeBudsCaseSoundApp() {
                             fontSize = 13.5.sp,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(str.supportedDevicesLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
-                            Text("HUAWEI FreeBuds Pro 5", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = str.supportedDevicesLabel,
+                            color = cs.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        listOf(
+                            "HUAWEI FreeBuds Pro 5",
+                        ).forEach { model ->
+                            Text(
+                                text = "• $model",
+                                color = cs.onSurface,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+                            )
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
