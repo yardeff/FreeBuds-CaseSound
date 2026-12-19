@@ -645,7 +645,6 @@ private fun FreeBudsCaseSoundApp() {
         ModalBottomSheet(
             onDismissRequest = { showSettings = false },
             sheetState = sheetState,
-            containerColor = cs.surfaceVariant,
         ) {
             Column(
                 modifier = Modifier
@@ -656,7 +655,7 @@ private fun FreeBudsCaseSoundApp() {
                 Text(
                     text = str.settingsTitle,
                     color = cs.onSurface,
-                    fontSize = 20.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                 )
 
@@ -667,7 +666,7 @@ private fun FreeBudsCaseSoundApp() {
                     text = str.languageLabel,
                     color = cs.onSurfaceVariant,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -703,7 +702,7 @@ private fun FreeBudsCaseSoundApp() {
 
                 // Demo mode switch
                 Surface(
-                    color = cs.background,
+                    color = cs.surfaceVariant,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -725,7 +724,7 @@ private fun FreeBudsCaseSoundApp() {
                                 text = str.demoModeLabel,
                                 color = cs.onSurface,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = str.demoModeDesc,
@@ -753,11 +752,11 @@ private fun FreeBudsCaseSoundApp() {
                     text = str.aboutLabel,
                     color = cs.onSurfaceVariant,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
-                    color = cs.background,
+                    color = cs.surfaceVariant,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -775,35 +774,21 @@ private fun FreeBudsCaseSoundApp() {
                             Text(str.versionLabel, color = cs.onSurfaceVariant, fontSize = 13.sp)
                             Text("v$APP_VERSION", color = cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = cs.primaryContainer,
-                            shape = RoundedCornerShape(14.dp),
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TG_URL)))
+                            },
+                            shape = CircleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TG_URL)))
-                                },
+                                .height(46.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = str.telegramLabel,
-                                    color = cs.onPrimaryContainer,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "@yardev_code",
-                                    color = cs.primary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
+                            Text(
+                                text = "${str.telegramLabel}: @yardev_code",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
