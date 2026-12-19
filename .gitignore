@@ -11,4 +11,6 @@ android/.idea/
 android/local.properties
 android/*.iml
 android/*/*.iml
+android/app/src/main/jniLibs/
+
 

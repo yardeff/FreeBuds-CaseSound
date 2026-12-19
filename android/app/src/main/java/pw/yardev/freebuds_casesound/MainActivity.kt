@@ -17,11 +17,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val coreInfo = try {
+            CoreBridge.nativeCoreVersion()
+        } catch (t: Throwable) {
+            "Core load error: ${t.message}"
+        }
         setContent {
             FreeBudsCaseSoundTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     Greeting(
-                        name = "Android",
+                        name = coreInfo,
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
