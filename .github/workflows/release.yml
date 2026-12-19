@@ -39,8 +39,65 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_name }}
 
+  build-android:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK and cargo-ndk
+        run: |
+          sdkmanager "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+
+      - name: Build Rust core for Android
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o android/app/src/main/jniLibs \
+            build --release -p freebuds-casesound-core --features android
+
+      - name: Build Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/release.keystore
+            export ANDROID_KEYSTORE_FILE="$PWD/app/release.keystore"
+            ./gradlew assembleRelease
+            cp "app/build/outputs/apk/release/app-release.apk" "../FreeBuds-CaseSound-android.apk"
+          else
+            ./gradlew assembleDebug
+            cp "app/build/outputs/apk/debug/app-debug.apk" "../FreeBuds-CaseSound-android.apk"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeBuds-CaseSound-android.apk
+          path: FreeBuds-CaseSound-android.apk
+
   release:
-    needs: build
+    needs: [build, build-android]
     if: contains(github.event.head_commit.message, '[build]')
     runs-on: ubuntu-latest
     steps:

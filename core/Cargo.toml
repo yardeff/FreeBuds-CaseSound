@@ -1,6 +1,6 @@
 [package]
 name = "freebuds-casesound-core"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Shared audio DSP and Huawei SPP case-sound core"
 
