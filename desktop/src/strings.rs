@@ -5,6 +5,7 @@ pub enum AppLang {
     Ru,
 }
 
+#[allow(dead_code)]
 pub struct DesktopStrings {
     pub step_of: fn(usize) -> String,
     pub back: &'static str,

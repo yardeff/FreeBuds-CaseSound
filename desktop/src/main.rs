@@ -597,6 +597,77 @@ impl eframe::App for App {
                         ui.set_width((card_w - 44.0).max(200.0));
                         ui.set_min_height((card_h - 44.0).max(160.0));
 
+                        if self.show_settings {
+                            ui.label(
+                                RichText::new(str.settings)
+                                    .font(FontId::proportional(18.0))
+                                    .strong()
+                                    .color(M3_ON_SURFACE),
+                            );
+                            ui.add_space(12.0);
+
+                            ui.label(RichText::new(str.language).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                            ui.horizontal(|ui| {
+                                for (lang_opt, lbl) in [
+                                    (AppLang::System, str.lang_auto),
+                                    (AppLang::En, str.lang_en),
+                                    (AppLang::Ru, str.lang_ru),
+                                ] {
+                                    if m3_pill_button(ui, lbl, Vec2::new(118.0, 32.0), self.lang == lang_opt, true).clicked() {
+                                        self.lang = lang_opt;
+                                    }
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            egui::Frame::new()
+                                .fill(M3_SURFACE)
+                                .corner_radius(CornerRadius::same(16))
+                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(str.demo_mode).font(FontId::proportional(14.0)).strong().color(M3_ON_SURFACE));
+                                            ui.label(RichText::new(str.demo_desc).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                        });
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let lbl = if self.demo_mode { "ON" } else { "OFF" };
+                                            if m3_pill_button(ui, lbl, Vec2::new(66.0, 30.0), self.demo_mode, true).clicked() {
+                                                self.demo_mode = !self.demo_mode;
+                                                self.refresh_devices();
+                                                if self.step == Step::CheckInCase {
+                                                    self.start_monitor();
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+
+                            ui.add_space(10.0);
+                            egui::Frame::new()
+                                .fill(M3_SURFACE)
+                                .corner_radius(CornerRadius::same(16))
+                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                                    ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(13.0)).color(M3_ON_SURFACE));
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(str.version).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
+                                        });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(str.telegram).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.add(egui::Label::new(RichText::new("@yardev_code").font(FontId::proportional(13.0)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
+                                                ctx.open_url(egui::OpenUrl::new_tab(TG_URL));
+                                            }
+                                        });
+                                    });
+                                });
+                        } else {
                         match self.step {
                             Step::SelectAudio => {
                                 ui.label(
@@ -1258,8 +1329,9 @@ impl eframe::App for App {
                                 });
                             }
                         }
+                        }
 
-                        if self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
+                        if !self.show_settings && self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
                             ui.add_space(8.0);
                             ui.label(RichText::new(&self.status).font(FontId::proportional(12.5)).color(M3_RED));
                         }
@@ -1269,163 +1341,66 @@ impl eframe::App for App {
 
                 // Bottom navigation bar
                 ui.horizontal(|ui| {
-                    if self.step != Step::SelectAudio {
-                        if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, !self.busy && !self.show_settings).clicked() {
-                            if self.step == Step::CheckInCase {
-                                self.stop_monitor();
-                            }
-                            self.step = match self.step {
-                                Step::ConnectEarbuds => Step::SelectAudio,
-                                Step::CheckInCase => Step::ConnectEarbuds,
-                                Step::Flash => {
-                                    self.start_monitor();
-                                    Step::CheckInCase
-                                }
-                                Step::SelectAudio => Step::SelectAudio,
-                            };
+                    if self.show_settings {
+                        if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, true).clicked() {
+                            self.show_settings = false;
                         }
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        match self.step {
-                            Step::SelectAudio => {
-                                let can_next = self.loaded_audio.is_some() && !self.show_settings;
-                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
-                                    self.preview.stop();
-                                    self.refresh_devices();
-                                    self.step = Step::ConnectEarbuds;
-                                }
-                            }
-                            Step::ConnectEarbuds => {
-                                let can_next = !self.devices.is_empty() && !self.show_settings;
-                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
-                                    self.case_status = None;
-                                    self.monitor_error = None;
-                                    self.step = Step::CheckInCase;
-                                    self.start_monitor();
-                                }
-                            }
-                            Step::CheckInCase => {
-                                let both_in_case = self
-                                    .case_status
-                                    .map(|s| s.left_in_case && s.right_in_case)
-                                    .unwrap_or(false)
-                                    && !self.show_settings;
-                                if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, both_in_case).clicked() {
+                    } else {
+                        if self.step != Step::SelectAudio {
+                            if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, !self.busy).clicked() {
+                                if self.step == Step::CheckInCase {
                                     self.stop_monitor();
-                                    self.done = false;
-                                    self.progress = 0;
-                                    self.status.clear();
-                                    self.status_error = false;
-                                    self.step = Step::Flash;
                                 }
+                                self.step = match self.step {
+                                    Step::ConnectEarbuds => Step::SelectAudio,
+                                    Step::CheckInCase => Step::ConnectEarbuds,
+                                    Step::Flash => {
+                                        self.start_monitor();
+                                        Step::CheckInCase
+                                    }
+                                    Step::SelectAudio => Step::SelectAudio,
+                                };
                             }
-                            Step::Flash => {}
                         }
-                    });
-                });
 
-                // Settings Modal Overlay
-                if self.show_settings {
-                    let screen = ui.max_rect();
-                    ui.painter().rect_filled(
-                        screen,
-                        CornerRadius::same(14),
-                        Color32::from_rgba_unmultiplied(10, 9, 14, 195),
-                    );
-                    let modal_w = 370.0_f32;
-                    let modal_h = 335.0_f32;
-                    let modal_rect = egui::Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
-                    let mut modal_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(modal_rect)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    egui::Frame::new()
-                        .fill(M3_SURFACE_CONTAINER)
-                        .stroke(Stroke::new(1.0_f32, M3_OUTLINE))
-                        .corner_radius(CornerRadius::same(22))
-                        .inner_margin(egui::Margin::same(18))
-                        .show(&mut modal_ui, |ui| {
-                            ui.set_width(modal_w - 36.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(str.settings)
-                                        .font(FontId::proportional(18.0))
-                                        .strong()
-                                        .color(M3_ON_SURFACE),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if m3_pill_button(ui, str.close, Vec2::new(76.0, 28.0), false, true).clicked() {
-                                        self.show_settings = false;
-                                    }
-                                });
-                            });
-
-                            ui.add_space(10.0);
-                            ui.label(RichText::new(str.language).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
-                            ui.horizontal(|ui| {
-                                for (lang_opt, lbl) in [
-                                    (AppLang::System, str.lang_auto),
-                                    (AppLang::En, str.lang_en),
-                                    (AppLang::Ru, str.lang_ru),
-                                ] {
-                                    if m3_pill_button(ui, lbl, Vec2::new(102.0, 30.0), self.lang == lang_opt, true).clicked() {
-                                        self.lang = lang_opt;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            match self.step {
+                                Step::SelectAudio => {
+                                    let can_next = self.loaded_audio.is_some();
+                                    if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
+                                        self.preview.stop();
+                                        self.refresh_devices();
+                                        self.step = Step::ConnectEarbuds;
                                     }
                                 }
-                            });
-
-                            ui.add_space(8.0);
-                            egui::Frame::new()
-                                .fill(M3_SURFACE)
-                                .corner_radius(CornerRadius::same(14))
-                                .inner_margin(egui::Margin::symmetric(12, 10))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(RichText::new(str.demo_mode).font(FontId::proportional(13.5)).strong().color(M3_ON_SURFACE));
-                                            ui.label(RichText::new(str.demo_desc).font(FontId::proportional(11.5)).color(M3_ON_SURFACE_VARIANT));
-                                        });
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let lbl = if self.demo_mode { "ON" } else { "OFF" };
-                                            if m3_pill_button(ui, lbl, Vec2::new(62.0, 28.0), self.demo_mode, true).clicked() {
-                                                self.demo_mode = !self.demo_mode;
-                                                self.refresh_devices();
-                                                if self.step == Step::CheckInCase {
-                                                    self.start_monitor();
-                                                }
-                                            }
-                                        });
-                                    });
-                                });
-
-                            ui.add_space(8.0);
-                            egui::Frame::new()
-                                .fill(M3_SURFACE)
-                                .corner_radius(CornerRadius::same(14))
-                                .inner_margin(egui::Margin::symmetric(12, 10))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
-                                    ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(str.version).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.0)).color(M3_ON_SURFACE));
-                                        });
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(str.telegram).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.add(egui::Label::new(RichText::new("@yardev_code").font(FontId::proportional(12.5)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
-                                                ctx.open_url(egui::OpenUrl::new_tab(TG_URL));
-                                            }
-                                        });
-                                    });
-                                });
+                                Step::ConnectEarbuds => {
+                                    let can_next = !self.devices.is_empty();
+                                    if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
+                                        self.case_status = None;
+                                        self.monitor_error = None;
+                                        self.step = Step::CheckInCase;
+                                        self.start_monitor();
+                                    }
+                                }
+                                Step::CheckInCase => {
+                                    let both_in_case = self
+                                        .case_status
+                                        .map(|s| s.left_in_case && s.right_in_case)
+                                        .unwrap_or(false);
+                                    if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, both_in_case).clicked() {
+                                        self.stop_monitor();
+                                        self.done = false;
+                                        self.progress = 0;
+                                        self.status.clear();
+                                        self.status_error = false;
+                                        self.step = Step::Flash;
+                                    }
+                                }
+                                Step::Flash => {}
+                            }
                         });
-                }
+                    }
+                });
             });
     }
 }
