@@ -604,7 +604,7 @@ impl eframe::App for App {
                                     .strong()
                                     .color(M3_ON_SURFACE),
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(6.0);
 
                             ui.label(RichText::new(str.language).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
                             ui.horizontal(|ui| {
@@ -613,26 +613,26 @@ impl eframe::App for App {
                                     (AppLang::En, str.lang_en),
                                     (AppLang::Ru, str.lang_ru),
                                 ] {
-                                    if m3_pill_button(ui, lbl, Vec2::new(118.0, 32.0), self.lang == lang_opt, true).clicked() {
+                                    if m3_pill_button(ui, lbl, Vec2::new(118.0, 30.0), self.lang == lang_opt, true).clicked() {
                                         self.lang = lang_opt;
                                     }
                                 }
                             });
 
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             egui::Frame::new()
                                 .fill(M3_SURFACE)
                                 .corner_radius(CornerRadius::same(16))
-                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .inner_margin(egui::Margin::symmetric(14, 9))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
-                                            ui.label(RichText::new(str.demo_mode).font(FontId::proportional(14.0)).strong().color(M3_ON_SURFACE));
-                                            ui.label(RichText::new(str.demo_desc).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                            ui.label(RichText::new(str.demo_mode).font(FontId::proportional(13.5)).strong().color(M3_ON_SURFACE));
+                                            ui.label(RichText::new(str.demo_desc).font(FontId::proportional(11.5)).color(M3_ON_SURFACE_VARIANT));
                                         });
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             let lbl = if self.demo_mode { "ON" } else { "OFF" };
-                                            if m3_pill_button(ui, lbl, Vec2::new(66.0, 30.0), self.demo_mode, true).clicked() {
+                                            if m3_pill_button(ui, lbl, Vec2::new(66.0, 28.0), self.demo_mode, true).clicked() {
                                                 self.demo_mode = !self.demo_mode;
                                                 self.refresh_devices();
                                                 if self.step == Step::CheckInCase {
@@ -643,25 +643,25 @@ impl eframe::App for App {
                                     });
                                 });
 
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             egui::Frame::new()
                                 .fill(M3_SURFACE)
                                 .corner_radius(CornerRadius::same(16))
-                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .inner_margin(egui::Margin::symmetric(14, 9))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
-                                    ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(13.0)).color(M3_ON_SURFACE));
-                                    ui.add_space(6.0);
+                                    ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                    ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
+                                    ui.add_space(4.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(str.version).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.label(RichText::new(str.version).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
+                                            ui.label(RichText::new(format!("v{APP_VERSION}")).font(FontId::proportional(12.0)).color(M3_ON_SURFACE));
                                         });
                                     });
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(str.telegram).font(FontId::proportional(12.5)).color(M3_ON_SURFACE_VARIANT));
+                                        ui.label(RichText::new(str.telegram).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.add(egui::Label::new(RichText::new("@yardev_code").font(FontId::proportional(13.0)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
+                                            if ui.add(egui::Label::new(RichText::new("@yardev_code").font(FontId::proportional(12.5)).strong().color(M3_PRIMARY)).sense(Sense::click())).clicked() {
                                                 ctx.open_url(egui::OpenUrl::new_tab(TG_URL));
                                             }
                                         });
@@ -1410,8 +1410,8 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_decorations(false)
         .with_transparent(true)
-        .with_inner_size([540.0, 455.0])
-        .with_min_inner_size([500.0, 440.0]);
+        .with_inner_size([540.0, 480.0])
+        .with_min_inner_size([500.0, 470.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
