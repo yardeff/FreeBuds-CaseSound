@@ -107,7 +107,8 @@ object BluetoothCaseClient {
         return bonded
             .mapNotNull { dev ->
                 val name = dev.name ?: return@mapNotNull null
-                if (!name.contains("freebuds", ignoreCase = true)) return@mapNotNull null
+                val nl = name.lowercase()
+                if ("freebuds" !in nl && "freeclip" !in nl) return@mapNotNull null
                 FreeBudsDevice(
                     name = name,
                     mac = dev.address,
@@ -121,8 +122,9 @@ object BluetoothCaseClient {
                         val nl = it.name.lowercase()
                         when {
                             "pro 5" in nl -> 0
-                            "pro" in nl -> 1
-                            else -> 2
+                            "freeclip" in nl -> 1
+                            "pro" in nl -> 2
+                            else -> 3
                         }
                     },
                     { !it.connected },

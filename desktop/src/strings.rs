@@ -67,6 +67,24 @@ pub struct DesktopStrings {
     pub update_dialog_body: fn(&str) -> String,
     pub download: &'static str,
     pub later: &'static str,
+    pub hub_title: &'static str,
+    pub hub_loading: &'static str,
+    pub hub_error: &'static str,
+    pub hub_sound_switch: &'static str,
+    pub hub_sound_desc: &'static str,
+    pub hub_volume: &'static str,
+    pub hub_mode: &'static str,
+    pub hub_mode_stock: &'static str,
+    pub hub_mode_custom: &'static str,
+    pub hub_upload_custom: &'static str,
+    pub hub_saved: &'static str,
+    pub hub_retry: &'static str,
+    pub back_to_hub: &'static str,
+    pub reconnecting_title: &'static str,
+    pub reconnecting_desc: &'static str,
+    pub cancel: &'static str,
+    pub unsupported_model_warning: &'static str,
+    pub select_device_title: &'static str,
 }
 
 fn update_en(v: &str) -> String {
@@ -86,11 +104,11 @@ fn update_body_ru(v: &str) -> String {
 }
 
 fn step_en(s: usize) -> String {
-    format!("Step {s} of 4")
+    format!("Step {s} of 5")
 }
 
 fn step_ru(s: usize) -> String {
-    format!("Шаг {s} из 4")
+    format!("Шаг {s} из 5")
 }
 
 pub const EN: DesktopStrings = DesktopStrings {
@@ -171,6 +189,24 @@ pub const EN: DesktopStrings = DesktopStrings {
     update_dialog_body: update_body_en,
     download: "Download",
     later: "Later",
+    hub_title: "Case sound settings",
+    hub_loading: "Reading case settings...",
+    hub_error: "Could not read case sound settings",
+    hub_sound_switch: "Opening sound",
+    hub_sound_desc: "Play sound when opening the case",
+    hub_volume: "Volume",
+    hub_mode: "Sound source",
+    hub_mode_stock: "Stock",
+    hub_mode_custom: "Custom",
+    hub_upload_custom: "Upload custom sound",
+    hub_saved: "Saved",
+    hub_retry: "Retry",
+    back_to_hub: "Back to case sound",
+    reconnecting_title: "Reconnecting...",
+    reconnecting_desc: "Connection to earbuds lost",
+    cancel: "Cancel",
+    unsupported_model_warning: "This model is not verified and may not be supported. If you're sure it's supported, click Next.",
+    select_device_title: "Select earbuds",
 };
 
 pub const RU: DesktopStrings = DesktopStrings {
@@ -251,6 +287,24 @@ pub const RU: DesktopStrings = DesktopStrings {
     update_dialog_body: update_body_ru,
     download: "Скачать",
     later: "Позже",
+    hub_title: "Звук кейса",
+    hub_loading: "Читаем настройки кейса...",
+    hub_error: "Не удалось прочитать настройки кейса",
+    hub_sound_switch: "Звук открытия",
+    hub_sound_desc: "Воспроизводить звук при открытии крышки",
+    hub_volume: "Громкость",
+    hub_mode: "Мелодия",
+    hub_mode_stock: "Стоковая",
+    hub_mode_custom: "Своя",
+    hub_upload_custom: "Загрузить свой звук",
+    hub_saved: "Сохранено",
+    hub_retry: "Повторить",
+    back_to_hub: "К настройкам кейса",
+    reconnecting_title: "Переподключение...",
+    reconnecting_desc: "Связь с наушниками прервана",
+    cancel: "Отмена",
+    unsupported_model_warning: "Эта модель не проверена и может не поддерживаться. Если вы уверены, что она поддерживается — нажмите «Далее».",
+    select_device_title: "Выбор наушников",
 };
 
 pub fn strings_for(lang: AppLang) -> &'static DesktopStrings {

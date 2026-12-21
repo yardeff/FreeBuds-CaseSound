@@ -19,7 +19,8 @@ use freebuds_casesound_core::audio::{
     LoadedAudio, MAX_CLIP_SECS, TARGET_SAMPLE_RATE, decode_file, process_clip,
 };
 use freebuds_casesound_core::huawei::{
-    EarbudsCaseStatus, flash_case_sound, monitor_earbuds_in_case,
+    BoxToneState, EarbudsCaseStatus, flash_case_sound, monitor_earbuds_in_case,
+    read_box_tone_state, write_box_tone_state,
 };
 use preview::AudioPreview;
 use strings::{AppLang, strings_for};
@@ -45,10 +46,11 @@ const TG_URL: &str = "https://t.me/yardev_code";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    SelectAudio = 0,
-    ConnectEarbuds = 1,
-    CheckInCase = 2,
-    Flash = 3,
+    ConnectEarbuds = 0,
+    CaseHub = 1,
+    SelectAudio = 2,
+    CheckInCase = 3,
+    Flash = 4,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +68,11 @@ enum WorkerEvent {
 enum MonitorEvent {
     Status(EarbudsCaseStatus),
     Error(String),
+}
+
+enum HubEvent {
+    Loaded(Result<BoxToneState, String>),
+    Saved(Result<BoxToneState, String>),
 }
 
 enum UpdateState {
@@ -144,6 +151,7 @@ struct App {
     demo_mode: bool,
     show_settings: bool,
     show_info: bool,
+    show_device_picker: bool,
     lang: AppLang,
 
     devices: Vec<BtDevice>,
@@ -174,6 +182,13 @@ struct App {
     update_state: UpdateState,
     update_rx: Option<Receiver<UpdateState>>,
     update_dismissed: bool,
+    box_tone: Option<BoxToneState>,
+    hub_loading: bool,
+    hub_saving: bool,
+    hub_error: Option<String>,
+    hub_saved_at: Option<std::time::Instant>,
+    hub_rx: Option<Receiver<HubEvent>>,
+    hub_volume_draft: u8,
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -240,11 +255,19 @@ fn apply_m3_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+fn is_verified_model(name: &str) -> bool {
+    let nl = name.to_lowercase();
+    nl.contains("pro 5") || nl.contains("freeclip 2")
+}
+
 fn filter_freebuds(all: Vec<BtDevice>) -> Vec<BtDevice> {
     let mut seen_macs = HashSet::new();
     let mut filtered: Vec<BtDevice> = all
         .into_iter()
-        .filter(|d| d.name.to_lowercase().contains("freebuds"))
+        .filter(|d| {
+            let nl = d.name.to_lowercase();
+            nl.contains("freebuds") || nl.contains("freeclip")
+        })
         .filter(|d| seen_macs.insert(d.mac.to_lowercase()))
         .collect();
 
@@ -253,10 +276,12 @@ fn filter_freebuds(all: Vec<BtDevice>) -> Vec<BtDevice> {
             let nl = d.name.to_lowercase();
             let model_rank = if nl.contains("pro 5") {
                 0
-            } else if nl.contains("pro") {
+            } else if nl.contains("freeclip") {
                 1
-            } else {
+            } else if nl.contains("pro") {
                 2
+            } else {
+                3
             };
             (model_rank, !d.connected)
         };
@@ -269,10 +294,11 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, demo_mode: bool) -> Self {
         apply_m3_theme(&cc.egui_ctx);
         let mut app = Self {
-            step: Step::SelectAudio,
+            step: Step::ConnectEarbuds,
             demo_mode,
             show_settings: false,
             show_info: false,
+            show_device_picker: false,
             lang: AppLang::System,
             devices: Vec::new(),
             selected_idx: 0,
@@ -298,10 +324,77 @@ impl App {
             update_state: UpdateState::Idle,
             update_rx: None,
             update_dismissed: false,
+            box_tone: None,
+            hub_loading: false,
+            hub_saving: false,
+            hub_error: None,
+            hub_saved_at: None,
+            hub_rx: None,
+            hub_volume_draft: 12,
         };
         app.refresh_devices();
         app.start_update_check();
         app
+    }
+
+    fn start_load_hub(&mut self) {
+        self.hub_loading = true;
+        self.hub_saving = false;
+        self.hub_error = None;
+        self.hub_saved_at = None;
+        if self.demo_mode {
+            let mock = BoxToneState {
+                master_enabled: true,
+                lid_enabled: true,
+                volume: self.hub_volume_draft.min(15),
+                dev_id: [0xC0, 0xE5, 0x79, 0x5B, 0x41, 0xA4],
+                tone_id: 99,
+                is_custom: true,
+            };
+            self.box_tone = Some(mock);
+            self.hub_volume_draft = mock.volume;
+            self.hub_loading = false;
+            return;
+        }
+        let Some(mac) = self.devices.get(self.selected_idx).map(|d| d.mac.clone()) else {
+            self.hub_loading = false;
+            self.hub_error = Some("No device selected".to_string());
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.hub_rx = Some(rx);
+        thread::spawn(move || {
+            let res = match SppStream::connect(&mac, 1, Duration::from_secs(5)) {
+                Ok(mut stream) => read_box_tone_state(&mut stream),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(HubEvent::Loaded(res));
+        });
+    }
+
+    fn save_hub_state(&mut self, next: BoxToneState) {
+        self.box_tone = Some(next);
+        self.hub_volume_draft = next.volume.min(15);
+        self.hub_error = None;
+        self.hub_saved_at = None;
+        if self.demo_mode {
+            self.hub_saved_at = Some(std::time::Instant::now());
+            return;
+        }
+        let Some(mac) = self.devices.get(self.selected_idx).map(|d| d.mac.clone()) else {
+            self.hub_error = Some("No device selected".to_string());
+            return;
+        };
+        self.hub_saving = true;
+        let (tx, rx) = mpsc::channel();
+        self.hub_rx = Some(rx);
+        thread::spawn(move || {
+            let res = match SppStream::connect(&mac, 1, Duration::from_secs(5)) {
+                Ok(mut stream) => write_box_tone_state(&mut stream, &next).map(|()| next),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(HubEvent::Saved(res));
+        });
     }
 
     fn start_update_check(&mut self) {
@@ -522,6 +615,36 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        if let Some(rx) = &self.hub_rx {
+            if let Ok(ev) = rx.try_recv() {
+                match ev {
+                    HubEvent::Loaded(Ok(st)) => {
+                        self.box_tone = Some(st);
+                        self.hub_volume_draft = st.volume.min(15);
+                        self.hub_loading = false;
+                        self.hub_error = None;
+                    }
+                    HubEvent::Loaded(Err(e)) => {
+                        self.hub_loading = false;
+                        self.hub_error = Some(e);
+                    }
+                    HubEvent::Saved(Ok(st)) => {
+                        self.box_tone = Some(st);
+                        self.hub_volume_draft = st.volume.min(15);
+                        self.hub_saving = false;
+                        self.hub_saved_at = Some(std::time::Instant::now());
+                    }
+                    HubEvent::Saved(Err(e)) => {
+                        self.hub_saving = false;
+                        self.hub_error = Some(e);
+                    }
+                }
+                self.hub_rx = None;
+            }
+        }
+        if self.hub_loading || self.hub_saving {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         if let Some(rx) = &self.update_rx {
             if let Ok(state) = rx.try_recv() {
                 self.update_state = state;
@@ -532,13 +655,25 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if self.step == Step::ConnectEarbuds && !self.show_settings && !self.show_info {
+        if !self.show_settings && !self.show_info && !self.show_device_picker && !self.demo_mode && !self.busy {
             if self.last_device_refresh.elapsed() >= std::time::Duration::from_millis(1500) {
                 self.refresh_devices();
                 self.last_device_refresh = std::time::Instant::now();
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+
+        let link_lost = !self.demo_mode
+            && !self.busy
+            && !self.show_settings
+            && !self.show_info
+            && !self.show_device_picker
+            && self.step != Step::ConnectEarbuds
+            && !self
+                .devices
+                .get(self.selected_idx)
+                .map(|d| d.connected)
+                .unwrap_or(false);
 
         let str = strings_for(self.lang);
 
@@ -641,13 +776,14 @@ impl eframe::App for App {
                     self.show_settings = !self.show_settings;
                     if self.show_settings {
                         self.show_info = false;
+                        self.show_device_picker = false;
                     }
                 }
 
                 // Step dots
                 let cur = self.step as usize;
                 let mut dot_right = title_rect.right() - 98.0;
-                for idx in (0..4).rev() {
+                for idx in (0..5).rev() {
                     let active = idx == cur;
                     let passed = idx < cur;
                     let color = if active {
@@ -703,6 +839,8 @@ impl eframe::App for App {
                         .max_rect(card_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
+                let mut inner_scroll_h = 0.0_f32;
+                let visible_inner_h = (card_h - 44.0).max(160.0);
                 egui::Frame::new()
                     .fill(M3_SURFACE_CONTAINER)
                     .stroke(Stroke::NONE)
@@ -710,7 +848,13 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::same(22))
                     .show(&mut child_ui, |ui| {
                         ui.set_width((card_w - 44.0).max(200.0));
-                        ui.set_min_height((card_h - 44.0).max(160.0));
+                        ui.set_min_height(visible_inner_h);
+                        egui::ScrollArea::vertical()
+                            .id_salt("main_card_scroll")
+                            .max_height(visible_inner_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width((card_w - 48.0).max(196.0));
 
                         if self.show_settings {
                             ui.label(
@@ -766,6 +910,7 @@ impl eframe::App for App {
                                 .show(ui, |ui| {
                                     ui.label(RichText::new(str.supported_devices).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
                                     ui.label(RichText::new("• HUAWEI FreeBuds Pro 5").font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
+                                    ui.label(RichText::new("• HUAWEI FreeClip 2").font(FontId::proportional(12.5)).color(M3_ON_SURFACE));
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(str.version).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
@@ -809,6 +954,78 @@ impl eframe::App for App {
                                         });
                                     });
                                 });
+                        } else if self.show_device_picker {
+                            ui.label(
+                                RichText::new(str.select_device_title)
+                                    .font(FontId::proportional(18.0))
+                                    .strong()
+                                    .color(M3_ON_SURFACE),
+                            );
+                            ui.add_space(10.0);
+                            let mut picked: Option<usize> = None;
+                            egui::ScrollArea::vertical()
+                                .max_height((card_h - 90.0).max(160.0))
+                                .show(ui, |ui| {
+                                    for (idx, dev) in self.devices.iter().enumerate() {
+                                        if idx > 0 {
+                                            ui.add_space(6.0);
+                                        }
+                                        let selected = idx == self.selected_idx;
+                                        let verified = is_verified_model(&dev.name);
+                                        let border = if selected {
+                                            Stroke::new(1.5_f32, M3_PRIMARY)
+                                        } else {
+                                            Stroke::new(1.0_f32, M3_OUTLINE)
+                                        };
+                                        let frame_resp = egui::Frame::new()
+                                            .fill(if selected { M3_SURFACE_HIGH } else { M3_SURFACE })
+                                            .stroke(border)
+                                            .corner_radius(CornerRadius::same(14))
+                                            .inner_margin(egui::Margin::symmetric(14, 10))
+                                            .show(ui, |ui| {
+                                                ui.set_width((card_w - 72.0).max(180.0));
+                                                ui.horizontal(|ui| {
+                                                    ui.vertical(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&dev.name)
+                                                                .font(FontId::proportional(14.0))
+                                                                .strong()
+                                                                .color(M3_ON_SURFACE),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(&dev.mac)
+                                                                .font(FontId::proportional(11.5))
+                                                                .color(M3_ON_SURFACE_VARIANT),
+                                                        );
+                                                    });
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if dev.connected {
+                                                            m3_badge(ui, "Connected", Color32::from_rgb(28, 62, 46), M3_GREEN);
+                                                        } else {
+                                                            m3_badge(ui, "Standby", Color32::from_rgb(66, 52, 26), M3_AMBER);
+                                                        }
+                                                        if !verified {
+                                                            ui.add_space(6.0);
+                                                            ui.label(RichText::new("⚠").color(M3_AMBER));
+                                                        }
+                                                    });
+                                                });
+                                            })
+                                            .response;
+                                        let click_resp = ui.interact(
+                                            frame_resp.rect,
+                                            ui.id().with(("dev_pick", idx)),
+                                            Sense::click(),
+                                        );
+                                        if click_resp.clicked() {
+                                            picked = Some(idx);
+                                        }
+                                    }
+                                });
+                            if let Some(i) = picked {
+                                self.selected_idx = i;
+                                self.show_device_picker = false;
+                            }
                         } else if self.show_info {
                             ui.label(
                                 RichText::new(str.info_title)
@@ -845,8 +1062,136 @@ impl eframe::App for App {
                                             });
                                     }
                                 });
+                        } else if link_lost {
+                            ui.add_space(48.0);
+                            ui.vertical_centered(|ui| {
+                                ui.add(egui::Spinner::new().size(36.0).color(M3_PRIMARY));
+                                ui.add_space(16.0);
+                                ui.label(
+                                    RichText::new(str.reconnecting_title)
+                                        .font(FontId::proportional(19.0))
+                                        .strong()
+                                        .color(M3_ON_SURFACE),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(str.reconnecting_desc)
+                                        .font(FontId::proportional(13.0))
+                                        .color(M3_ON_SURFACE_VARIANT),
+                                );
+                                ui.add_space(22.0);
+                                if m3_pill_button(ui, str.cancel, Vec2::new(140.0, 40.0), false, true).clicked() {
+                                    self.stop_monitor();
+                                    self.preview.stop();
+                                    self.case_status = None;
+                                    self.monitor_error = None;
+                                    self.box_tone = None;
+                                    self.hub_error = None;
+                                    self.hub_loading = false;
+                                    self.hub_saving = false;
+                                    self.step = Step::ConnectEarbuds;
+                                }
+                            });
                         } else {
                         match self.step {
+                            Step::CaseHub => {
+                                ui.label(
+                                    RichText::new(str.hub_title)
+                                        .font(FontId::proportional(18.0))
+                                        .strong()
+                                        .color(M3_ON_SURFACE),
+                                );
+                                ui.add_space(10.0);
+                                if self.hub_loading {
+                                    ui.add_space(24.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.spinner();
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new(str.hub_loading).font(FontId::proportional(13.5)).color(M3_ON_SURFACE_VARIANT));
+                                    });
+                                } else if let Some(mut st) = self.box_tone {
+                                    // Master/Lid open toggle card
+                                    let is_on = st.master_enabled && st.lid_enabled;
+                                    egui::Frame::new()
+                                        .fill(M3_SURFACE)
+                                        .corner_radius(CornerRadius::same(16))
+                                        .inner_margin(egui::Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(RichText::new(str.hub_sound_switch).font(FontId::proportional(14.0)).strong().color(M3_ON_SURFACE));
+                                                    ui.label(RichText::new(str.hub_sound_desc).font(FontId::proportional(11.5)).color(M3_ON_SURFACE_VARIANT));
+                                                });
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let lbl = if is_on { "ON" } else { "OFF" };
+                                                    if m3_pill_button(ui, lbl, Vec2::new(66.0, 28.0), is_on, !self.hub_saving).clicked() {
+                                                        let next_on = !is_on;
+                                                        st.master_enabled = next_on;
+                                                        st.lid_enabled = next_on;
+                                                        self.save_hub_state(st);
+                                                    }
+                                                });
+                                            });
+                                        });
+                                    ui.add_space(8.0);
+                                    // Volume slider card
+                                    egui::Frame::new()
+                                        .fill(M3_SURFACE)
+                                        .corner_radius(CornerRadius::same(16))
+                                        .inner_margin(egui::Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(str.hub_volume).font(FontId::proportional(13.5)).strong().color(M3_ON_SURFACE));
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    ui.label(RichText::new(format!("{}/15", self.hub_volume_draft)).font(FontId::proportional(12.5)).color(M3_PRIMARY));
+                                                });
+                                            });
+                                            let mut vol = self.hub_volume_draft;
+                                            let s_resp = ui.add_enabled(
+                                                !self.hub_saving && is_on,
+                                                egui::Slider::new(&mut vol, 0..=15).show_value(false),
+                                            );
+                                            self.hub_volume_draft = vol;
+                                            if (s_resp.drag_stopped() || (s_resp.changed() && !ui.input(|i| i.pointer.any_down())))
+                                                && vol != st.volume
+                                            {
+                                                st.volume = vol;
+                                                self.save_hub_state(st);
+                                            }
+                                        });
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        if m3_pill_button(ui, str.hub_upload_custom, Vec2::new(220.0, 38.0), true, !self.hub_saving).clicked() {
+                                            self.step = Step::SelectAudio;
+                                        }
+                                        if let Some(t) = self.hub_saved_at {
+                                            if t.elapsed() < Duration::from_secs(2) {
+                                                ui.label(RichText::new(str.hub_saved).font(FontId::proportional(12.5)).color(M3_GREEN));
+                                            }
+                                        }
+                                    });
+                                    if let Some(err) = &self.hub_error {
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(err).font(FontId::proportional(12.0)).color(M3_RED));
+                                    }
+                                } else {
+                                    egui::Frame::new()
+                                        .fill(M3_SURFACE)
+                                        .corner_radius(CornerRadius::same(16))
+                                        .inner_margin(egui::Margin::same(16))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new(str.hub_error).font(FontId::proportional(14.0)).strong().color(M3_AMBER));
+                                            if let Some(err) = &self.hub_error {
+                                                ui.add_space(4.0);
+                                                ui.label(RichText::new(err).font(FontId::proportional(12.0)).color(M3_ON_SURFACE_VARIANT));
+                                            }
+                                        });
+                                    ui.add_space(10.0);
+                                    if m3_pill_button(ui, str.hub_retry, Vec2::new(120.0, 36.0), true, true).clicked() {
+                                        self.start_load_hub();
+                                    }
+                                }
+                            }
                             Step::SelectAudio => {
                                 ui.label(
                                     RichText::new(str.choose_sound)
@@ -1175,6 +1520,21 @@ impl eframe::App for App {
                                                 .color(M3_ON_SURFACE_VARIANT),
                                         );
                                     }
+                                    if !is_verified_model(&dev.name) {
+                                        ui.add_space(8.0);
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(56, 44, 22))
+                                            .stroke(Stroke::new(1.0_f32, M3_AMBER))
+                                            .corner_radius(CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::symmetric(12, 8))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(str.unsupported_model_warning)
+                                                        .font(FontId::proportional(12.0))
+                                                        .color(M3_AMBER),
+                                                );
+                                            });
+                                    }
                                 } else {
                                     egui::Frame::new()
                                         .fill(M3_SURFACE)
@@ -1203,7 +1563,7 @@ impl eframe::App for App {
                                     }
                                     if self.devices.len() > 1 {
                                         if m3_pill_button(ui, str.switch_device, Vec2::new(130.0, 38.0), false, true).clicked() {
-                                            self.selected_idx = (self.selected_idx + 1) % self.devices.len();
+                                            self.show_device_picker = true;
                                         }
                                     }
                                 });
@@ -1474,18 +1834,29 @@ impl eframe::App for App {
                                         && selected_mac.is_some();
 
                                     if self.done && !self.busy {
-                                        if m3_pill_button(ui, str.flash_another, Vec2::new(190.0, 42.0), true, true).clicked() {
-                                            self.step = Step::SelectAudio;
-                                            self.done = false;
-                                            self.progress = 0;
-                                            self.status.clear();
-                                        }
+                                        ui.horizontal(|ui| {
+                                            if m3_pill_button(ui, str.back_to_hub, Vec2::new(160.0, 42.0), false, true).clicked() {
+                                                self.done = false;
+                                                self.progress = 0;
+                                                self.status.clear();
+                                                self.start_load_hub();
+                                                self.step = Step::CaseHub;
+                                            }
+                                            ui.add_space(8.0);
+                                            if m3_pill_button(ui, str.flash_another, Vec2::new(170.0, 42.0), true, true).clicked() {
+                                                self.step = Step::SelectAudio;
+                                                self.done = false;
+                                                self.progress = 0;
+                                                self.status.clear();
+                                            }
+                                        });
                                     } else if !self.busy {
                                         if m3_pill_button(ui, str.flash_btn, Vec2::new(170.0, 42.0), true, can_flash).clicked() {
                                             self.preview.stop();
                                             if let (Some(audio), Some(mac)) = (&self.loaded_audio, selected_mac) {
                                                 let (_, pcm_bytes) = process_clip(audio, self.start_sec, self.duration_sec, true, 0.0);
                                                 let name = self.tone_name.clone();
+                                                let target_vol = self.box_tone.map(|s| s.volume).unwrap_or(15);
                                                 let (tx, rx) = mpsc::channel();
                                                 self.rx = Some(rx);
                                                 self.busy = true;
@@ -1504,7 +1875,7 @@ impl eframe::App for App {
                                                         let _ = tx.send(WorkerEvent::Progress(0, "Connecting via Bluetooth SPP...".to_string()));
                                                         match SppStream::connect(&mac, 1, Duration::from_secs(5)) {
                                                             Ok(mut stream) => {
-                                                                flash_case_sound(&mut stream, &pcm_bytes, &name, 15, |pct, msg| {
+                                                                flash_case_sound(&mut stream, &pcm_bytes, &name, target_vol, |pct, msg| {
                                                                     let _ = tx.send(WorkerEvent::Progress(pct, msg.to_string()));
                                                                 })
                                                             }
@@ -1521,53 +1892,59 @@ impl eframe::App for App {
                         }
                         }
 
-                        if !self.show_settings && !self.show_info && self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
+                        if !self.show_settings && !self.show_info && !self.show_device_picker && self.step == Step::SelectAudio && self.status_error && !self.status.is_empty() {
                             ui.add_space(8.0);
                             ui.label(RichText::new(&self.status).font(FontId::proportional(12.5)).color(M3_RED));
                         }
+                        inner_scroll_h = ui.min_rect().height();
+                            });
                     });
+
+                let overflow = inner_scroll_h - visible_inner_h;
+                if overflow > 4.0 {
+                    let cur_size = ctx.screen_rect().size();
+                    let new_h = (cur_size.y + overflow + 16.0).clamp(460.0, 740.0);
+                    if (new_h - cur_size.y).abs() > 2.0 {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(cur_size.x, new_h)));
+                    }
+                }
 
                 ui.add_space(14.0);
 
                 // Bottom navigation bar
                 ui.horizontal(|ui| {
-                    if self.show_settings || self.show_info {
+                    if self.show_settings || self.show_info || self.show_device_picker {
                         if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, true).clicked() {
                             self.show_settings = false;
                             self.show_info = false;
+                            self.show_device_picker = false;
                         }
                     } else {
                         if m3_pill_button(ui, str.info_btn, Vec2::new(86.0, 38.0), false, !self.busy).clicked() {
                             self.show_info = true;
                             self.show_settings = false;
+                            self.show_device_picker = false;
                         }
-                        if self.step != Step::SelectAudio && !(self.step == Step::Flash && self.done) {
+                        if self.step != Step::ConnectEarbuds && !(self.step == Step::Flash && self.done) {
                             if m3_pill_button(ui, str.back, Vec2::new(108.0, 38.0), false, !self.busy).clicked() {
                                 if self.step == Step::CheckInCase {
                                     self.stop_monitor();
                                 }
                                 self.step = match self.step {
-                                    Step::ConnectEarbuds => Step::SelectAudio,
-                                    Step::CheckInCase => Step::ConnectEarbuds,
+                                    Step::ConnectEarbuds => Step::ConnectEarbuds,
+                                    Step::CaseHub => Step::ConnectEarbuds,
+                                    Step::SelectAudio => Step::CaseHub,
+                                    Step::CheckInCase => Step::SelectAudio,
                                     Step::Flash => {
                                         self.start_monitor();
                                         Step::CheckInCase
                                     }
-                                    Step::SelectAudio => Step::SelectAudio,
                                 };
                             }
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             match self.step {
-                                Step::SelectAudio => {
-                                    let can_next = self.loaded_audio.is_some();
-                                    if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
-                                        self.preview.stop();
-                                        self.refresh_devices();
-                                        self.step = Step::ConnectEarbuds;
-                                    }
-                                }
                                 Step::ConnectEarbuds => {
                                     let can_next = self
                                         .devices
@@ -1575,6 +1952,15 @@ impl eframe::App for App {
                                         .map(|d| d.connected)
                                         .unwrap_or(false);
                                     if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
+                                        self.start_load_hub();
+                                        self.step = Step::CaseHub;
+                                    }
+                                }
+                                Step::CaseHub => {}
+                                Step::SelectAudio => {
+                                    let can_next = self.loaded_audio.is_some();
+                                    if m3_pill_button(ui, str.next, Vec2::new(124.0, 40.0), true, can_next).clicked() {
+                                        self.preview.stop();
                                         self.case_status = None;
                                         self.monitor_error = None;
                                         self.step = Step::CheckInCase;
@@ -1656,8 +2042,8 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_decorations(false)
         .with_transparent(true)
-        .with_inner_size([540.0, 480.0])
-        .with_min_inner_size([500.0, 470.0]);
+        .with_inner_size([540.0, 520.0])
+        .with_min_inner_size([500.0, 505.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

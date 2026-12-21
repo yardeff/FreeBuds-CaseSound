@@ -3,7 +3,10 @@ use jni::sys::{jfloat, jfloatArray, jint, jintArray, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 
 use crate::audio::{LoadedAudio, decode_bytes, process_clip};
-use crate::huawei::{flash_case_sound, read_earbuds_in_case};
+use crate::huawei::{
+    BoxToneState, flash_case_sound, read_box_tone_state, read_earbuds_in_case,
+    write_box_tone_state,
+};
 use crate::SppTransport;
 
 struct JniSppTransport {
@@ -212,6 +215,95 @@ pub extern "system" fn Java_pw_yardev_freebuds_1casesound_CoreBridge_nativeCheck
     };
     let _ = env.set_int_array_region(&arr, 0, &vals);
     arr.into_raw()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_pw_yardev_freebuds_1casesound_CoreBridge_nativeReadBoxToneState<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    socket_bridge: JObject<'local>,
+) -> jintArray {
+    let Ok(jvm) = env.get_java_vm() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(bridge_ref) = env.new_global_ref(socket_bridge) else {
+        return std::ptr::null_mut();
+    };
+    let mut transport = JniSppTransport {
+        jvm,
+        bridge: bridge_ref,
+    };
+    let Ok(st) = read_box_tone_state(&mut transport) else {
+        return std::ptr::null_mut();
+    };
+    let vals: [jint; 11] = [
+        if st.master_enabled { 1 } else { 0 },
+        if st.lid_enabled { 1 } else { 0 },
+        st.volume as jint,
+        st.tone_id as jint,
+        if st.is_custom { 1 } else { 0 },
+        st.dev_id[0] as jint,
+        st.dev_id[1] as jint,
+        st.dev_id[2] as jint,
+        st.dev_id[3] as jint,
+        st.dev_id[4] as jint,
+        st.dev_id[5] as jint,
+    ];
+    let Ok(arr) = env.new_int_array(11) else {
+        return std::ptr::null_mut();
+    };
+    let _ = env.set_int_array_region(&arr, 0, &vals);
+    arr.into_raw()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_pw_yardev_freebuds_1casesound_CoreBridge_nativeWriteBoxToneState<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    socket_bridge: JObject<'local>,
+    state_arr: jintArray,
+) -> jstring {
+    let Ok(jvm) = env.get_java_vm() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(bridge_ref) = env.new_global_ref(socket_bridge) else {
+        return std::ptr::null_mut();
+    };
+    let arr_obj = unsafe { JObject::from_raw(state_arr) };
+    let arr: jni::objects::JIntArray = arr_obj.into();
+    let mut vals = [0 as jint; 11];
+    if env.get_int_array_region(&arr, 0, &mut vals).is_err() {
+        return env
+            .new_string("Invalid box tone state array")
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    let state = BoxToneState {
+        master_enabled: vals[0] != 0,
+        lid_enabled: vals[1] != 0,
+        volume: vals[2].clamp(0, 15) as u8,
+        tone_id: vals[3].clamp(0, u16::MAX as i32) as u16,
+        is_custom: vals[4] != 0,
+        dev_id: [
+            vals[5] as u8,
+            vals[6] as u8,
+            vals[7] as u8,
+            vals[8] as u8,
+            vals[9] as u8,
+            vals[10] as u8,
+        ],
+    };
+    let mut transport = JniSppTransport {
+        jvm,
+        bridge: bridge_ref,
+    };
+    match write_box_tone_state(&mut transport, &state) {
+        Ok(()) => std::ptr::null_mut(),
+        Err(e) => env
+            .new_string(e)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+    }
 }
 
 #[unsafe(no_mangle)]

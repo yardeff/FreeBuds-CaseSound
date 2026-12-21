@@ -13,7 +13,7 @@ android {
         applicationId = "pw.yardev.freebuds_casesound"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
+        versionCode = 2
         versionName = Regex("""version\s*=\s*"([^"]+)"""")
             .find(file("../../desktop/Cargo.toml").readText())
             ?.groupValues?.get(1) ?: "0.1.3"

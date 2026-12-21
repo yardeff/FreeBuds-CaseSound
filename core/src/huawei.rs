@@ -8,6 +8,7 @@ use crate::SppTransport;
 
 const CMD_BATTERY_READ: [u8; 2] = [0x01, 0x08];
 const CMD_BATTERY_NOTIFY: [u8; 2] = [0x01, 0x27];
+const CMD_BOX_TONE_INFO: [u8; 2] = [0x2b, 0x25];
 const CMD_FEATURE_SWITCH: [u8; 2] = [0x2b, 0xb4];
 const CMD_OTA_START: [u8; 2] = [0x09, 0x01];
 const CMD_OTA_PREPARE: [u8; 2] = [0x09, 0x02];
@@ -205,18 +206,74 @@ pub fn build_prompt_tone_package(pcm: &[u8], mcu_type: &[u8], name: &str) -> Vec
     pkg
 }
 
-fn build_box_state_pkg(enabled: bool, volume: u8, tone_id: u16, dev_id: [u8; 6], select: u8) -> SppPackage {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxToneState {
+    pub master_enabled: bool,
+    pub lid_enabled: bool,
+    pub volume: u8,
+    pub dev_id: [u8; 6],
+    pub tone_id: u16,
+    pub is_custom: bool,
+}
+
+pub fn parse_box_tone_state(pkg: &SppPackage) -> Option<BoxToneState> {
+    let p = pkg.find_param(2)?;
+    if p.len() < 12 {
+        return None;
+    }
+    let mut dev_id = [0u8; 6];
+    dev_id.copy_from_slice(&p[3..9]);
+    Some(BoxToneState {
+        master_enabled: p[0] != 0,
+        lid_enabled: p[1] != 0,
+        volume: p[2].min(15),
+        dev_id,
+        tone_id: u16::from_be_bytes([p[9], p[10]]),
+        is_custom: p[11] != 0,
+    })
+}
+
+fn build_box_state_pkg_full(state: &BoxToneState) -> SppPackage {
     let mut payload = Vec::with_capacity(12);
-    payload.push(1);
-    payload.push(if enabled { 1 } else { 0 });
-    payload.push(volume);
-    payload.extend_from_slice(&dev_id);
-    payload.extend_from_slice(&tone_id.to_be_bytes());
-    payload.push(select);
+    payload.push(if state.master_enabled { 1 } else { 0 });
+    payload.push(if state.lid_enabled { 1 } else { 0 });
+    payload.push(state.volume.min(15));
+    payload.extend_from_slice(&state.dev_id);
+    payload.extend_from_slice(&state.tone_id.to_be_bytes());
+    payload.push(if state.is_custom { 1 } else { 0 });
     SppPackage::new(
         CMD_FEATURE_SWITCH,
         vec![(1, vec![BOX_TONE_FEATURE_ID]), (2, payload)],
     )
+}
+
+fn build_box_state_pkg(enabled: bool, volume: u8, tone_id: u16, dev_id: [u8; 6], select: u8) -> SppPackage {
+    build_box_state_pkg_full(&BoxToneState {
+        master_enabled: true,
+        lid_enabled: enabled,
+        volume,
+        dev_id,
+        tone_id,
+        is_custom: select != 0,
+    })
+}
+
+pub fn read_box_tone_state(transport: &mut dyn SppTransport) -> Result<BoxToneState, String> {
+    let mut sess = HuaweiSession::new(transport);
+    let req = SppPackage::new(CMD_FEATURE_SWITCH, vec![(1, vec![BOX_TONE_FEATURE_ID])]);
+    let resp = sess.request(&req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
+    parse_box_tone_state(&resp)
+        .ok_or_else(|| "Charging case sound is not supported on this device".to_string())
+}
+
+pub fn write_box_tone_state(
+    transport: &mut dyn SppTransport,
+    state: &BoxToneState,
+) -> Result<(), String> {
+    let mut sess = HuaweiSession::new(transport);
+    let req = build_box_state_pkg_full(state);
+    sess.request(&req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,14 +313,50 @@ pub fn parse_battery_pkg(pkg: &SppPackage) -> Option<EarbudsCaseStatus> {
     })
 }
 
+fn parse_box_tone_info_pkg(pkg: &SppPackage) -> Option<(bool, bool)> {
+    let left = pkg.find_param(3).and_then(|b| b.first()).copied()?;
+    let right = pkg.find_param(4).and_then(|b| b.first()).copied()?;
+    Some((left == 1, right == 1))
+}
+
+fn read_box_tone_info_fallback(sess: &mut HuaweiSession<'_>) -> Option<(bool, bool)> {
+    let req = SppPackage::new(
+        CMD_BOX_TONE_INFO,
+        vec![(1, vec![]), (2, vec![]), (3, vec![]), (4, vec![])],
+    );
+    let resp = sess
+        .request(&req, CMD_BOX_TONE_INFO, Duration::from_secs(2))
+        .ok()?;
+    parse_box_tone_info_pkg(&resp)
+}
+
 pub fn read_earbuds_in_case(transport: &mut dyn SppTransport) -> Result<EarbudsCaseStatus, String> {
     let mut sess = HuaweiSession::new(transport);
     let req = SppPackage::new(
         CMD_BATTERY_READ,
         vec![(1, vec![]), (2, vec![]), (3, vec![]), (5, vec![])],
     );
-    let resp = sess.request(&req, CMD_BATTERY_READ, Duration::from_secs(2))?;
-    parse_battery_pkg(&resp).ok_or_else(|| "Unexpected battery response".to_string())
+    let mut status = match sess.request(&req, CMD_BATTERY_READ, Duration::from_secs(2)) {
+        Ok(resp) => parse_battery_pkg(&resp),
+        Err(_) => None,
+    };
+    let has_in_box = status
+        .map(|s| s.left_in_case || s.right_in_case)
+        .unwrap_or(false);
+    if !has_in_box {
+        if let Some((l, r)) = read_box_tone_info_fallback(&mut sess) {
+            let mut st = status.unwrap_or(EarbudsCaseStatus {
+                left_in_case: l,
+                right_in_case: r,
+                left_pct: 0,
+                right_pct: 0,
+            });
+            st.left_in_case = l;
+            st.right_in_case = r;
+            status = Some(st);
+        }
+    }
+    status.ok_or_else(|| "Unexpected battery response".to_string())
 }
 
 pub fn monitor_earbuds_in_case<F>(
@@ -282,13 +375,28 @@ pub fn monitor_earbuds_in_case<F>(
     while !stop.load(Ordering::Relaxed) {
         match sess.request(&req, CMD_BATTERY_READ, Duration::from_secs(2)) {
             Ok(resp) => {
-                if let Some(st) = parse_battery_pkg(&resp) {
+                if let Some(mut st) = parse_battery_pkg(&resp) {
+                    if !st.left_in_case && !st.right_in_case {
+                        if let Some((l, r)) = read_box_tone_info_fallback(&mut sess) {
+                            st.left_in_case = l;
+                            st.right_in_case = r;
+                        }
+                    }
                     on_status(Ok(st));
                 }
             }
             Err(e) => {
-                on_status(Err(e));
-                return;
+                if let Some((l, r)) = read_box_tone_info_fallback(&mut sess) {
+                    on_status(Ok(EarbudsCaseStatus {
+                        left_in_case: l,
+                        right_in_case: r,
+                        left_pct: 0,
+                        right_pct: 0,
+                    }));
+                } else {
+                    on_status(Err(e));
+                    return;
+                }
             }
         }
         for _ in 0..6 {
@@ -321,11 +429,14 @@ where
 
     let state_req = SppPackage::new(CMD_FEATURE_SWITCH, vec![(1, vec![BOX_TONE_FEATURE_ID])]);
     let state_resp = sess.request(&state_req, CMD_FEATURE_SWITCH, Duration::from_secs(4))?;
-    if state_resp.find_param(2).is_none() {
-        return Err("Charging case sound is not supported on this device".to_string());
-    }
+    let current_state = parse_box_tone_state(&state_resp)
+        .ok_or_else(|| "Charging case sound is not supported on this device".to_string())?;
+    let dev_id = current_state.dev_id;
 
-    let dev_id = [0x98, 0x03, 0x8e, 0x6a, 0x6c, 0x54];
+    // FreeClip 2 (and some other models) ignore 0901 if sent immediately after reading 2BB4(16).
+    on_progress(1, "Preparing device...");
+    thread::sleep(Duration::from_secs(1));
+
     let init_pkg = build_prompt_tone_package(pcm, &[0, 0, 0, 0], tone_name);
 
     on_progress(2, "Starting OTA tone transfer...");

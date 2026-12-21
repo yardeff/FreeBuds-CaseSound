@@ -21,6 +21,8 @@ object CoreBridge {
     external fun nativeProcessClip(handle: Long, startSec: Float, durationSec: Float): ByteArray?
     external fun nativeFreeAudio(handle: Long)
     external fun nativeCheckInCase(socketBridge: CoreSocketBridge): IntArray?
+    external fun nativeReadBoxToneState(socketBridge: CoreSocketBridge): IntArray?
+    external fun nativeWriteBoxToneState(socketBridge: CoreSocketBridge, state: IntArray): String?
     external fun nativeFlashCaseSound(
         socketBridge: CoreSocketBridge,
         pcm: ByteArray,
