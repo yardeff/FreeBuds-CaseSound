@@ -14,7 +14,7 @@ Upload custom charging case opening sounds to supported **HUAWEI FreeBuds** earb
 | :--- | :--- |
 | **HUAWEI FreeBuds Pro 5** | ✅️ |
 | **HUAWEI FreeBuds 6** | ❓️ |
-| **HUAWEI FreeBuds 5** | ❓️ |
+| **HUAWEI FreeBuds 7** | ❓️ |
 | **HUAWEI FreeClip 2** | ✅️ |
 | **HUAWEI FreeClip 2 S** | ❓️ |
 
